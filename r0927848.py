@@ -162,7 +162,7 @@ class r0927848:
 
         return (np.asarray(selected, dtype=np.int64), np.asarray(selected_scores))
 
-    def recombination(self, parents, objectives, c):
+    def recombination(self, parents, objectives, c, alpha, beta):
         """
         Order crossover (OX).
 
@@ -183,22 +183,36 @@ class r0927848:
             return np.empty((0, parents.shape[1]), dtype=np.int64)
 
         n_pairs = n_parents // 2
-        chromosome_length = parents.shape[1]
+        L = parents.shape[1]
+
+        if alpha is None or beta is None:
+            lo, hi = 2, L - 1
+        else:
+            lo = max(2, int(alpha * L))
+            hi = min(L - 1, int(beta * L))
+            if lo > hi:  # e.g. tiny L or alpha > beta
+                lo, hi = 2, L - 1
+
         for child_idx in range(c):
             pair_idx = child_idx % n_pairs
             parent1 = parents[2 * pair_idx]
             parent2 = parents[2 * pair_idx + 1]
-            child = np.full(chromosome_length, -1, dtype=np.int64)
-            cut1, cut2 = sorted(np.random.choice(chromosome_length, 2, replace=False))
+            child = np.full(L, -1, dtype=np.int64)
 
-            # Copy middle segment from parent1
-            child[cut1 : cut2 + 1] = parent1[cut1 : cut2 + 1]
-            used = set(child[cut1 : cut2 + 1])
-            insert_pos = (cut2 + 1) % chromosome_length
-            for city in parent2:
+            # length and start independently
+            seg_len = np.random.randint(lo, hi + 1)
+            start = np.random.randint(0, L)  # 0 .. L-1
+            seg_pos = (start + np.arange(seg_len)) % L  # wraps if needed
+            end = (start + seg_len - 1) % L
+
+            child[seg_pos] = parent1[seg_pos]
+            used = set(parent1[seg_pos])
+            insert_pos = (end + 1) % L
+            for k in range(L):
+                city = parent2[(end + 1 + k) % L]
                 if city not in used:
                     child[insert_pos] = city
-                    insert_pos = (insert_pos + 1) % chromosome_length
+                    insert_pos = (insert_pos + 1) % L
 
             children.append(child)
 
@@ -269,12 +283,14 @@ class r0927848:
         p=1000,
         k=25,
         r=0.5,
-        c=500,
+        c=None,
         mp=0.2,
         ep=0.0,
         tol=1e-5,
         patience=200,
         max_iter=2000,
+        alpha=None,
+        beta=None,
     ):
         """
         Main optimization loop.
@@ -307,6 +323,8 @@ class r0927848:
         tuple
             (best_route, best_distance)
         """
+
+        c = c if c is not None else int(p * r)  #
         self.distance_matrix = DistanceMatrix(csv_path)
         D = self.distance_matrix.D
         population = self.distance_matrix.init_population(p)
@@ -317,27 +335,15 @@ class r0927848:
         while max_iter > 0:
             max_iter -= 1
 
-            # =====================================
             # Selection
-            # =====================================
             parents, objectives = self.selection(k=k, population=population, D=D, r=r)
-
-            # =====================================
-            # Recombination (OX)
-            # =====================================
-            children = self.recombination(parents, objectives, c)
+            # Recombination
+            children = self.recombination(parents, objectives, c, alpha, beta)
             if children.shape[0] > 0:
                 population = np.vstack((population, children))
-
-            # =====================================
-            # Elimination
-            # Return to original population size
-            # =====================================
+            # Elimination: return to original population size
             population = self.elimination(population, D, p)
-
-            # =====================================
-            # Elitism (top 1%)
-            # =====================================
+            # Elitism
             scores = population_distance(population, D)
             elite_count = 0  # max(1, int(0.001 * p))
             elite_idx = np.argsort(scores)[::-1][:elite_count]
@@ -357,15 +363,10 @@ class r0927848:
             population[worst_idx] = elite_individuals
 
             # Reporting
-
-            meanObjective = 0.0
-            bestObjective = 0.0
-            bestSolution = np.array([0, 1, 2, 3, 4, 5, 6])
-
             final_scores = population_distance(population, D)
             best_idx = np.argmax(final_scores)
             meanObjective = np.mean(final_scores)
-            bestSolution = population[best_idx]
+            bestSolution = np.concatenate(([0], population[best_idx]))
             bestObjective = -final_scores[best_idx]
             timeLeft = self.reporter.report(meanObjective, bestObjective, bestSolution)
             if timeLeft < 0:
