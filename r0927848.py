@@ -129,38 +129,10 @@ class r0927848:
         best_idx = np.argmax(scores)
         return best_idx, scores[best_idx]
 
-    def selection(self, k, population, D, r):
-        """
-        Tournament selection with replacement.
-
-        Parameters
-        ----------
-        k : int
-            Tournament size.
-        population : ndarray
-            Current population.
-        D : ndarray
-            Distance matrix.
-        r : float
-            Fraction of population selected.
-
-        Returns
-        -------
-        tuple
-            Selected parents and objective values.
-        """
-        n_selected = int(r * population.shape[0])
-        selected = []
-        selected_scores = []
-        for _ in range(n_selected):
-            idx = np.random.choice(population.shape[0], size=k, replace=True)
-            contestants = population[idx]
-            scores = population_distance(contestants, D)
-            winner = np.argmax(scores)
-            selected.append(contestants[winner].copy())
-            selected_scores.append(scores[winner])
-
-        return (np.asarray(selected, dtype=np.int64), np.asarray(selected_scores))
+    def selection(self, k, population, scores, n_selected):
+        idx = np.random.randint(0, population.shape[0], size=(n_selected, k))
+        winners = idx[np.arange(n_selected), np.argmax(scores[idx], axis=1)]
+        return population[winners].copy(), scores[winners]
 
     def recombination(self, parents, objectives, c, alpha, beta):
         """
@@ -282,13 +254,12 @@ class r0927848:
         csv_path,
         p=1000,
         k=25,
-        r=0.5,
-        c=None,
+        c=500,
         mp=0.2,
         ep=0.0,
         tol=1e-5,
         patience=200,
-        max_iter=2000,
+        max_iter=5000,
         alpha=None,
         beta=None,
     ):
@@ -303,8 +274,6 @@ class r0927848:
             Population size.
         k : int
             Tournament size.
-        r : float
-            Selection ratio.
         c : int
             Number of children.
         mp : float
@@ -323,8 +292,6 @@ class r0927848:
         tuple
             (best_route, best_distance)
         """
-
-        c = c if c is not None else int(p * r)  #
         self.distance_matrix = DistanceMatrix(csv_path)
         D = self.distance_matrix.D
         population = self.distance_matrix.init_population(p)
@@ -336,11 +303,17 @@ class r0927848:
             max_iter -= 1
 
             # Selection
-            parents, objectives = self.selection(k=k, population=population, D=D, r=r)
+            scores = population_distance(population, D)
+            parents, objectives = self.selection(
+                k, population, scores, n_selected=2 * c
+            )
             # Recombination
             children = self.recombination(parents, objectives, c, alpha, beta)
+
+            # Add children to population
             if children.shape[0] > 0:
                 population = np.vstack((population, children))
+
             # Elimination: return to original population size
             population = self.elimination(population, D, p)
             # Elitism
