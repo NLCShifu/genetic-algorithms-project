@@ -210,6 +210,104 @@ class r0927848:
 
         return population
 
+    # Mixed mutation implementation generated with Microsoft Copilot.
+    # def mutation(self, population, mp, m_max):
+    #     """
+    #     Mixed mutation with five operators:
+    #     0: Swap
+    #     1: Insert
+    #     2: Scramble
+    #     3: Inversion
+    #     4: Segment insert
+
+    #     Each individual has probability mp of being mutated.
+    #     One mutation operator is selected uniformly at random.
+
+    #     m_max limits the segment length for scramble,
+    #     inversion and segment insertion.
+    #     """
+    #     p, n = population.shape
+
+    #     if n < 2:
+    #         return population
+
+    #     for idx in range(p):
+
+    #         # Mutation probability per individual
+    #         if np.random.random() >= mp:
+    #             continue
+
+    #         chromosome = population[idx]
+
+    #         # Randomly select one of five mutation operators
+    #         mutation_type = np.random.randint(0, 5)
+
+    #         # =====================================
+    #         # 0. Swap mutation
+    #         # =====================================
+    #         if mutation_type == 0:
+    #             i, j = np.random.choice(n, 2, replace=False)
+
+    #             chromosome[i], chromosome[j] = (chromosome[j], chromosome[i])
+
+    #         # =====================================
+    #         # 1. Insert mutation
+    #         # =====================================
+    #         elif mutation_type == 1:
+    #             i, j = np.random.choice(n, 2, replace=False)
+
+    #             city = chromosome[j]
+
+    #             if j > i:
+    #                 chromosome[i + 2 : j + 1] = chromosome[i + 1 : j].copy()
+    #                 chromosome[i + 1] = city
+    #             elif j < i:
+    #                 chromosome[j:i] = chromosome[j + 1 : i + 1].copy()
+    #                 chromosome[i] = city
+
+    #         # =====================================
+    #         # 2. Scramble mutation
+    #         # =====================================
+    #         elif mutation_type == 2:
+    #             length = np.random.randint(2, m_max + 1)
+    #             start = np.random.randint(0, n - length + 1)
+
+    #             segment = chromosome[start : start + length].copy()
+    #             chromosome[start : start + length] = np.random.permutation(segment)
+
+    #         # =====================================
+    #         # 3. Inversion mutation
+    #         # =====================================
+    #         elif mutation_type == 3:
+    #             length = np.random.randint(2, m_max + 1)
+    #             start = np.random.randint(0, n - length + 1)
+
+    #             chromosome[start : start + length] = chromosome[start : start + length][
+    #                 ::-1
+    #             ]
+
+    #         # =====================================
+    #         # 4. Segment insert mutation
+    #         # =====================================
+    #         elif mutation_type == 4:
+    #             length = np.random.randint(2, min(m_max, n - 1) + 1) if n > 2 else 1
+
+    #             start = np.random.randint(0, n - length + 1)
+
+    #             segment = chromosome[start : start + length].copy()
+    #             remaining = np.concatenate(
+    #                 (chromosome[:start], chromosome[start + length :])
+    #             )
+
+    #             # Choose a new insertion position
+    #             insert_pos = np.random.randint(0, len(remaining) + 1)
+
+    #             chromosome[:] = np.concatenate(
+    #                 (remaining[:insert_pos], segment, remaining[insert_pos:])
+    #             )
+
+    #     return population
+
     def elimination(self, population, D, target_size):
         """
         Keep the best individuals.
@@ -225,11 +323,13 @@ class r0927848:
         -------
         ndarray
             Reduced population.
+        ndarray
+            Corresponding scores.
         """
         scores = population_distance(population, D)
         order = np.argsort(scores)[::-1]
         keep = order[:target_size]
-        return population[keep]
+        return population[keep], scores[keep]
 
     # Convergence check generated with Microsoft Copilot.
     def convergence_check(
@@ -256,6 +356,7 @@ class r0927848:
         k=5,
         c=500,
         mp=0.2,
+        max_seg_length=0.20,
         ep=0.0,
         tol=1e-5,
         patience=200,
@@ -295,6 +396,7 @@ class r0927848:
         self.distance_matrix = DistanceMatrix(csv_path)
         D = self.distance_matrix.D
         population = self.distance_matrix.init_population(p)
+        scores = population_distance(population, D)
         stable_iterations = 0
         previous_best = None
 
@@ -303,39 +405,36 @@ class r0927848:
             max_iter -= 1
 
             # Selection
-            scores = population_distance(population, D)
             parents, objectives = self.selection(
                 k, population, scores, n_selected=2 * c
             )
-            # Recombination
-            # children = self.recombination(parents, objectives, c, alpha, beta)
-
-            m_max = max(1, int(0.10 * population.shape[1]))
-            # children = self.recombination(
-            #     parents, objectives, c, alpha=alpha, beta=beta
-            # )
-            # children = self.mutation(children, mp, m_max)  # mutate offspring only
-            # population = self.elimination(np.vstack((population, children)), D, p)
-
-            # ALTERNATIVE: mutate entire population (including parents)
-
+            m_max = max(2, int(max_seg_length * population.shape[1]))
             children = self.recombination(
                 parents, objectives, c, alpha=alpha, beta=beta
             )
-            children = self.mutation(children, mp, m_max)
+            children = self.mutation(children, mp, m_max)  # mutate offspring only
+            population, scores = self.elimination(
+                np.vstack((population, children)), D, p
+            )
 
-            mutants = self.mutation(
-                population.copy(), 1.0, m_max
-            )  # mutated copies of parents
-            pool = np.vstack((population, children, mutants))
-            population = self.elimination(pool, D, p)
+            # ALTERNATIVE: mutate entire population (including parents)
+
+            # children = self.recombination(
+            #     parents, objectives, c, alpha=alpha, beta=beta
+            # )
+            # children = self.mutation(children, mp, m_max)
+
+            # mutants = self.mutation(
+            #     population.copy(), 1.0, m_max
+            # )  # mutated copies of parents
+            # pool = np.vstack((population, children, mutants))
+            # population = self.elimination(pool, D, p)
 
             # Reporting
-            final_scores = population_distance(population, D)
-            best_idx = np.argmax(final_scores)
-            meanObjective = np.mean(final_scores)
+            best_idx = np.argmax(scores)
+            meanObjective = np.mean(scores)
             bestSolution = np.concatenate(([0], population[best_idx]))
-            bestObjective = -final_scores[best_idx]
+            bestObjective = -scores[best_idx]
             timeLeft = self.reporter.report(meanObjective, bestObjective, bestSolution)
             if timeLeft < 0:
                 break
