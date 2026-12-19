@@ -325,16 +325,8 @@ class r0927848:
                 k, population, scores, n_selected=2 * c
             )
             m_max = max(2, int(max_seg_length * population.shape[1]))
-            # children = self.recombination(
-            #     parents, objectives, c, alpha=alpha, beta=beta
-            # )
-            # children = self.mutation(children, mp, m_max)  # mutate offspring only
-            # population, scores = self.elimination(
-            #     np.vstack((population, children)), D, p
-            # )
 
-            # ALTERNATIVE: mutate entire population (including parents)
-
+            # Recombination and mutation
             children = self.recombination(
                 parents, objectives, c, alpha=alpha, beta=beta
             )
