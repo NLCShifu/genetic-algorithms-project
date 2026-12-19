@@ -253,7 +253,7 @@ class r0927848:
         self,
         csv_path,
         p=1000,
-        k=25,
+        k=5,
         c=500,
         mp=0.2,
         ep=0.0,
@@ -308,32 +308,27 @@ class r0927848:
                 k, population, scores, n_selected=2 * c
             )
             # Recombination
-            children = self.recombination(parents, objectives, c, alpha, beta)
+            # children = self.recombination(parents, objectives, c, alpha, beta)
 
-            # Add children to population
-            if children.shape[0] > 0:
-                population = np.vstack((population, children))
-
-            # Elimination: return to original population size
-            population = self.elimination(population, D, p)
-            # Elitism
-            scores = population_distance(population, D)
-            elite_count = 0  # max(1, int(0.001 * p))
-            elite_idx = np.argsort(scores)[::-1][:elite_count]
-            elite_individuals = population[elite_idx].copy()
-
-            # =====================================
-            # Mutation (Inversion Mutation)
-            # =====================================
             m_max = max(1, int(0.10 * population.shape[1]))
-            population = self.mutation(population, mp, m_max)
+            # children = self.recombination(
+            #     parents, objectives, c, alpha=alpha, beta=beta
+            # )
+            # children = self.mutation(children, mp, m_max)  # mutate offspring only
+            # population = self.elimination(np.vstack((population, children)), D, p)
 
-            # =====================================
-            # Restore elites
-            # =====================================
-            mutation_scores = population_distance(population, D)
-            worst_idx = np.argsort(mutation_scores)[:elite_count]
-            population[worst_idx] = elite_individuals
+            # ALTERNATIVE: mutate entire population (including parents)
+
+            children = self.recombination(
+                parents, objectives, c, alpha=alpha, beta=beta
+            )
+            children = self.mutation(children, mp, m_max)
+
+            mutants = self.mutation(
+                population.copy(), 1.0, m_max
+            )  # mutated copies of parents
+            pool = np.vstack((population, children, mutants))
+            population = self.elimination(pool, D, p)
 
             # Reporting
             final_scores = population_distance(population, D)
