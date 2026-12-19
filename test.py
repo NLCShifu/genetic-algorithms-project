@@ -7,8 +7,8 @@ __build_hash__ = "447be2744c11fd5d50e5995e5c1801e89fee68b5f22965aecff55f0978405c
 # code generated with Microsoft Copilot.
 if __name__ == "__main__":
 
-    filename = "./tour250.csv"
-    num_runs = 3
+    filename = "./tour50.csv"
+    num_runs = 10
 
     distances = []
     runtimes = []
