@@ -57,6 +57,89 @@ def population_distance(population, D):
     return scores
 
 
+# Relocate local search generated with Microsoft Copilot.
+@jit(nopython=True)
+def relocate_lso(tour, D, max_improvements=5, max_attempts=30):
+    """
+    Randomized first-improvement relocate local search.
+
+    Removes one city and inserts it at another position.
+    Only accepts improving moves.
+
+    Parameters
+    ----------
+    tour : ndarray
+        Chromosome containing cities 1,...,n-1.
+    D : ndarray
+        Distance matrix.
+    max_improvements : int
+        Maximum number of accepted improvements.
+    max_attempts : int
+        Maximum number of relocation attempts.
+
+    Returns
+    -------
+    ndarray
+        Improved tour (modified in place).
+    """
+    n = len(tour)
+
+    if n < 2:
+        return tour
+
+    best_score = candidate_distance(tour, D)
+    improvements = 0
+
+    for _ in range(max_attempts):
+
+        i = np.random.randint(0, n)
+        j = np.random.randint(0, n)
+
+        if i == j:
+            continue
+
+        candidate = tour.copy()
+        city = candidate[i]
+
+        # Remove city and insert at position j
+        if i < j:
+            for k in range(i, j):
+                candidate[k] = candidate[k + 1]
+        else:
+            for k in range(i, j, -1):
+                candidate[k] = candidate[k - 1]
+
+        candidate[j] = city
+
+        # Accept only improving moves
+        new_score = candidate_distance(candidate, D)
+
+        if new_score > best_score + 1e-12:
+            tour[:] = candidate
+            best_score = new_score
+            improvements += 1
+
+            if improvements >= max_improvements:
+                break
+
+    return tour
+
+
+@jit(nopython=True)
+def apply_relocate_lso(
+    children, D, probability=0.1, max_improvements=5, max_attempts=30
+):
+    """
+    Apply relocate LSO independently to children
+    with the specified probability.
+    """
+    for i in range(children.shape[0]):
+        if np.random.random() < probability:
+            relocate_lso(children[i], D, max_improvements, max_attempts)
+
+    return children
+
+
 class DistanceMatrix:
     """
     Distance matrix object.
@@ -455,6 +538,11 @@ class r0927848:
                 parents, objectives, c, alpha=alpha, beta=beta
             )
             children = self.mutation(children, mp, m_max)
+
+            # Local Search Optimization (Relocate)
+            children = apply_relocate_lso(
+                children, D, probability=0.10, max_improvements=5, max_attempts=30
+            )
 
             mutants = self.mutation(
                 population.copy(), 1.0, m_max
