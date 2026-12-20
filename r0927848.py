@@ -67,27 +67,79 @@ class DistanceMatrix:
         self.D = np.loadtxt(file, delimiter=",")
         file.close()
 
-    def init_population(self, p, optimize=False):
+    # Mixed greedy/random initialization generated with Microsoft Copilot.
+    def init_population(self, p, greedy_ratio=0.2):
         """
-        Initialize a random population.
+        Initialize population using greedy and random tours.
 
         Parameters
         ----------
         p : int
             Population size.
-        optimize : bool, optional
-            Reserved for future connectivity-aware initialization.
+        greedy_ratio : float
+            Number of greedy tours as a fraction of the number of cities
+            (0 to 1), each from a different start city. Capped at p.
 
         Returns
         -------
         ndarray
             Population of shape (p, n-1).
         """
+        if not 0.0 <= greedy_ratio <= 1.0:
+            raise ValueError("greedy_ratio must be between 0 and 1")
+
         n = self.D.shape[0]
         population = np.empty((p, n - 1), dtype=np.int64)
+
+        n_greedy = min(p, int(n * greedy_ratio))
+
+        # Different start cities, so the greedy tours are all different
+        start_cities = np.random.choice(n, n_greedy, replace=False)
+
+        # Greedy initialization
+        for i in range(n_greedy):
+
+            # Start from a random city
+            start_city = start_cities[i]
+
+            tour = np.empty(n, dtype=np.int64)
+            visited = np.zeros(n, dtype=np.bool_)
+
+            tour[0] = start_city
+            visited[start_city] = True
+
+            current_city = start_city
+
+            # Build nearest-neighbor tour
+            for j in range(1, n):
+
+                best_city = -1
+                best_distance = float("inf")
+
+                for city in range(n):
+                    if not visited[city] and self.D[current_city, city] < best_distance:
+                        best_distance = self.D[current_city, city]
+                        best_city = city
+
+                tour[j] = best_city
+                visited[best_city] = True
+                current_city = best_city
+
+            # Rotate tour so city 0 is first
+            zero_idx = np.where(tour == 0)[0][0]
+            rotated_tour = np.roll(tour, -zero_idx)
+
+            # Store chromosome without city 0
+            population[i] = rotated_tour[1:]
+
+        # Random initialization
         base = np.arange(1, n, dtype=np.int64)
-        for i in range(p):
+
+        for i in range(n_greedy, p):
             population[i] = np.random.permutation(base)
+
+        # Shuffle population to mix greedy and random tours
+        np.random.shuffle(population)
 
         return population
 
@@ -128,6 +180,36 @@ class r0927848:
         scores = population_distance(candidates, D)
         best_idx = np.argmax(scores)
         return best_idx, scores[best_idx]
+
+    # Population diversity measurement generated with Microsoft Copilot.
+    def population_diversity(self, population, n_pairs=200):
+        p, n = population.shape
+        rng = np.random.default_rng()
+
+        # 1. Uniqueness: fraction of distinct tours
+        uniqueness = np.unique(population, axis=0).shape[0] / p
+
+        # 2. Edge diversity: average edge distance between tours
+        total_distance = 0.0
+
+        for _ in range(n_pairs):
+            i, j = rng.choice(p, 2, replace=False)
+
+            tour1 = np.concatenate(([0], population[i], [0]))
+            tour2 = np.concatenate(([0], population[j], [0]))
+
+            # Directed edges, including connections to city 0
+            edges1 = set(zip(tour1[:-1], tour1[1:]))
+            edges2 = set(zip(tour2[:-1], tour2[1:]))
+
+            # Fraction of edges in tour1 absent from tour2
+            edge_distance = 1.0 - len(edges1 & edges2) / (n + 1)
+
+            total_distance += edge_distance
+
+        edge_diversity = total_distance / n_pairs
+
+        return uniqueness, edge_diversity
 
     def selection(self, k, population, scores, n_selected):
         idx = np.random.randint(0, population.shape[0], size=(n_selected, k))
@@ -258,12 +340,15 @@ class r0927848:
         c=500,
         mp=0.1,
         max_seg_length=1,
-        ep=0.0,
         tol=1e-5,
         patience=200,
         max_iter=5000,
         alpha=None,
         beta=None,
+        init_print=False,
+        test_mode=False,
+        log_interval=100,
+        greedy_ratio=0.1,
     ):
         """
         Main optimization loop.
@@ -297,28 +382,67 @@ class r0927848:
         self.distance_matrix = DistanceMatrix(csv_path)
         D = self.distance_matrix.D
 
-        # Print the setup of this run
-        print("========== SETUP ==========")
-        print(f"File:             {csv_path} ({D.shape[0]} cities)")
-        print(f"Population (p):   {p}")
-        print(f"Tournament (k):   {k}")
-        print(f"Children (c):     {c}")
-        print(f"Mutation (mp):    {mp}")
-        print(f"Max seg length:   {max_seg_length}")
-        print(f"OX alpha / beta:  {alpha} / {beta}")
-        print(f"Tolerance:        {tol}")
-        print(f"Patience:         {patience}")
-        print(f"Max iterations:   {max_iter}")
-        print("===========================")
+        if init_print:
+            print("========== SETUP ==========")
+            print(f"File:             {csv_path} ({D.shape[0]} cities)")
+            print(f"Population (p):   {p}")
+            print(f"Tournament (k):   {k}")
+            print(f"Children (c):     {c}")
+            print(f"Mutation (mp):    {mp}")
+            print(f"Max seg length:   {max_seg_length}")
+            print(f"OX alpha / beta:  {alpha} / {beta}")
+            print(f"Tolerance:        {tol}")
+            print(f"Patience:         {patience}")
+            print(f"Max iterations:   {max_iter}")
+            print(
+                f"Greedy initialization: {greedy_ratio * 100:.1f}% of cities "
+                f"({min(p, int(D.shape[0] * greedy_ratio))} tours)"
+            )
+            print("===========================")
 
-        population = self.distance_matrix.init_population(p)
+        population = self.distance_matrix.init_population(p, greedy_ratio=greedy_ratio)
         scores = population_distance(population, D)
         stable_iterations = 0
         previous_best = None
 
+        # Best tour ever found (independent of what elimination keeps)
+        best_ever_solution = None
+        best_ever_objective = np.inf
+
+        # Test mode logging generated with Microsoft Copilot.
+        self.test_history = []
+        self.stop_reason = None
+
+        if test_mode and log_interval < 1:
+            raise ValueError("log_interval must be at least 1")
+
+        def log_population(generation):
+            uniqueness, edge_diversity = self.population_diversity(population)
+
+            entry = {
+                "generation": generation,
+                "uniqueness": float(uniqueness),
+                "edge_diversity": float(edge_diversity),
+                "best_distance": float(-np.max(scores)),
+                "mean_distance": float(-np.mean(scores)),
+            }
+
+            self.test_history.append(entry)
+
+            print(
+                f"Gen {generation:5d} | "
+                f"Best: {entry['best_distance']:12.4f} | "
+                f"Mean: {entry['mean_distance']:12.4f} | "
+                f"Unique: {uniqueness:.4f} | "
+                f"Edges: {edge_diversity:.4f}"
+            )
+
         # Iteration to be sure it does not run forever.
-        while max_iter > 0:
-            max_iter -= 1
+        for generation in range(max_iter):
+
+            # Test mode: log population statistics at fixed intervals
+            if test_mode and generation % log_interval == 0:
+                log_population(generation)
 
             # Selection
             parents, objectives = self.selection(
@@ -343,8 +467,12 @@ class r0927848:
             meanObjective = np.mean(scores)
             bestSolution = np.concatenate(([0], population[best_idx]))
             bestObjective = -scores[best_idx]
+            if bestObjective < best_ever_objective:
+                best_ever_objective = bestObjective
+                best_ever_solution = bestSolution.copy()
             timeLeft = self.reporter.report(meanObjective, bestObjective, bestSolution)
             if timeLeft < 0:
+                self.stop_reason = "Time limit reached"
                 break
 
             # Convergence check
@@ -356,8 +484,28 @@ class r0927848:
 
             previous_best = current_best
             if converged:
+                self.stop_reason = "Convergence reached"
                 break
 
             # Return best solution
 
-        return bestSolution, bestObjective
+        # After the loop, return the best solution found
+
+        # Maximum iteration stopping condition
+        if self.stop_reason is None:
+            self.stop_reason = "max_iter"
+
+        # Record final population if it was not already logged
+        if test_mode:
+            final_generation = self.reporter.numIterations
+
+            if (
+                not self.test_history
+                or self.test_history[-1]["generation"] != final_generation
+            ):
+                log_population(final_generation)
+
+            print(f"\nStopped: {self.stop_reason}")
+            print(f"Total generations: {final_generation}")
+
+        return best_ever_solution, best_ever_objective
