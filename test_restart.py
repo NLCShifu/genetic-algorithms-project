@@ -27,6 +27,7 @@ so r0927848.csv is not overwritten and no time is spent writing files.
 Run:
     .venv/bin/python test_restart.py              # tour50.csv
     .venv/bin/python test_restart.py tour250.csv  # other instance
+    .venv/bin/python test_restart.py tour250.csv 3  # other instance, 3 runs
 """
 
 import sys
@@ -151,7 +152,10 @@ def run_variant(variant, seed, csv_path):
 
 
 def main():
+    global N_RUNS
     csv_path = sys.argv[1] if len(sys.argv) > 1 else CSV_PATH
+    if len(sys.argv) > 2:
+        N_RUNS = int(sys.argv[2])  # e.g. python test_restart.py tour250.csv 3
     total = len(VARIANTS) * N_RUNS
 
     print("=" * 100)

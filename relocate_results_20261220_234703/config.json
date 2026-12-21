@@ -1,0 +1,37 @@
+{
+    "filename": "./tour50.csv",
+    "num_runs": 10,
+    "configurations": [
+        [
+            "Baseline",
+            0.0
+        ],
+        [
+            "Relocate 5%",
+            0.05
+        ],
+        [
+            "Relocate 10%",
+            0.1
+        ],
+        [
+            "Relocate 20%",
+            0.2
+        ]
+    ],
+    "parameters": {
+        "p": 1000,
+        "k": 5,
+        "c": 500,
+        "mp": 0.1,
+        "max_seg_length": 1,
+        "tol": 1e-05,
+        "patience": 200,
+        "max_iter": 5000,
+        "alpha": null,
+        "beta": null,
+        "greedy_ratio": 0.1
+    },
+    "max_improvements": 5,
+    "max_attempts": 30
+}

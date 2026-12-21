@@ -14,10 +14,6 @@ Variants tested (book: Eiben & Smith, sections 5.3 and 5.5):
     k_tournament   - k-tournament without replacement (k = 3) plus elitism
     round_robin    - round-robin tournament (book p. 89): every individual
                      meets q = 10 random opponents, the mu with most wins survive
-    mu_comma_lambda- (mu, lambda) (book p. 89): parents are discarded, the best
-                     mu of the offspring survive (children + mutated copies)
-    fitness_sharing- fitness sharing (book p. 92-93) with the edge distance,
-                     sigma_share = 0.2, alpha = 1, survivors chosen one by one
     crowding       - crowding (book p. 93): every survivor removes the most
                      similar of CF = 5 randomly chosen remaining individuals
 
@@ -33,6 +29,8 @@ so r0927848.csv is not overwritten and no time is spent writing files.
 Run:
     .venv/bin/python test_elimination.py              # tour50.csv
     .venv/bin/python test_elimination.py tour250.csv  # other instance
+    .venv/bin/python test_elimination.py tour250.csv 3  # other instance, 3 runs
+    ./run_elimination_tests.sh  # tour50 x10, tour250 x3, tour500 x1 in 3 terminals
 """
 
 import sys
@@ -43,7 +41,7 @@ from numba import jit
 
 import r0927848 as ea
 
-CSV_PATH = "./tour50.csv"
+CSV_PATH = "./tour250.csv"
 N_RUNS = 3
 
 VARIANTS = [
@@ -51,15 +49,11 @@ VARIANTS = [
     "no_duplicates",
     "k_tournament",
     "round_robin",
-    "mu_comma_lambda",
-    "fitness_sharing",
     "crowding",
 ]
 
 K_ELIM = 3  # tournament size for k_tournament
 Q_ROUND_ROBIN = 10  # opponents per individual (book: q = 10)
-SIGMA_SHARE = 0.2  # sharing radius (edge distance)
-ALPHA_SHARE = 1.0  # shape of the sharing function (1 = linear)
 CROWDING_FACTOR = 5  # CF: candidates checked per survivor
 
 
@@ -120,38 +114,6 @@ def _k_tournament(scores, mu, k):
                 winner = c
         out[t] = winner
         alive[winner] = False
-    return out
-
-
-@jit(nopython=True)
-def _fitness_sharing(succ, lengths, mu, sigma, alpha):
-    """
-    Survivors are chosen one by one. Each candidate's tour length is multiplied
-    by 1 + sum of sh(d) over the survivors already chosen (sh(d(i,i)) = 1 is the
-    "+1"), i.e. the book's F'(i) = F(i) / sum_j sh(d(i,j)) for minimisation.
-    """
-    N = succ.shape[0]
-    penalty = np.ones(N)
-    chosen = np.zeros(N, dtype=np.bool_)
-    out = np.empty(mu, dtype=np.int64)
-
-    for t in range(mu):
-        best = -1
-        best_val = np.inf
-        for i in range(N):
-            if not chosen[i]:
-                v = lengths[i] * penalty[i]
-                if best == -1 or v < best_val:
-                    best = i
-                    best_val = v
-        out[t] = best
-        chosen[best] = True
-
-        for i in range(N):
-            if not chosen[i]:
-                d = _edge_distance(succ, i, best)
-                if d <= sigma:
-                    penalty[i] += 1.0 - (d / sigma) ** alpha
     return out
 
 
@@ -233,20 +195,6 @@ def elim_round_robin(pool, scores, mu):
     return order[:mu]
 
 
-def elim_mu_comma_lambda(pool, scores, mu):
-    # The pool is vstack((population, children, mutants)) -> the first mu rows
-    # are the parents. Keep the best mu of the offspring only.
-    offspring = np.arange(mu, scores.shape[0])
-    if offspring.shape[0] < mu:
-        offspring = np.arange(scores.shape[0])
-    order = offspring[np.argsort(scores[offspring])[::-1]]
-    return order[:mu]
-
-
-def elim_fitness_sharing(pool, scores, mu):
-    return _fitness_sharing(successor_matrix(pool), -scores, mu, SIGMA_SHARE, ALPHA_SHARE)
-
-
 def elim_crowding(pool, scores, mu):
     order = np.argsort(scores)[::-1]
     return _crowding(successor_matrix(pool), order, mu, CROWDING_FACTOR)
@@ -256,8 +204,6 @@ ELIMINATIONS = {
     "no_duplicates": elim_no_duplicates,
     "k_tournament": elim_k_tournament,
     "round_robin": elim_round_robin,
-    "mu_comma_lambda": elim_mu_comma_lambda,
-    "fitness_sharing": elim_fitness_sharing,
     "crowding": elim_crowding,
 }
 
@@ -290,7 +236,9 @@ class EliminationTest(ea.r0927848):
     def elimination(self, population, D, target_size):
         if self.variant == "current":
             # Your elimination from r0927848.py, unchanged.
-            survivors, scores = ea.r0927848.elimination(self, population, D, target_size)
+            survivors, scores = ea.r0927848.elimination(
+                self, population, D, target_size
+            )
         else:
             scores = ea.population_distance(population, D)
             keep = ELIMINATIONS[self.variant](population, scores, target_size)
@@ -328,15 +276,12 @@ def check_variants():
         keep = np.asarray(fn(pool, scores, mu))
         assert keep.shape[0] == mu, name
         assert len(set(keep.tolist())) == mu, f"{name}: picks an index twice"
-        if name != "mu_comma_lambda":
-            assert np.argmax(scores) in keep or scores[keep].max() == scores.max(), (
-                f"{name}: best individual lost"
-            )
+        assert (
+            np.argmax(scores) in keep or scores[keep].max() == scores.max()
+        ), f"{name}: best individual lost"
 
     keep = elim_no_duplicates(pool, scores, mu)
     assert len(np.unique(pool[keep], axis=0)) == mu, "no_duplicates keeps clones"
-    keep = elim_mu_comma_lambda(pool, scores, mu)
-    assert keep.min() >= mu, "mu_comma_lambda keeps a parent"
 
 
 # =====================================================================
@@ -347,7 +292,9 @@ def run_variant(variant, seed, csv_path):
     _seed_numba(seed)
     solver = EliminationTest(variant)
     t0 = time.time()
-    best_route, best_distance = solver.optimize(csv_path)  # default parameters of optimize
+    best_route, best_distance = solver.optimize(
+        csv_path
+    )  # default parameters of optimize
     unique_frac, edge_dist = diversity(solver.final_population)
     return {
         "best": float(best_distance),
@@ -359,16 +306,23 @@ def run_variant(variant, seed, csv_path):
 
 
 def main():
+    global N_RUNS
     csv_path = sys.argv[1] if len(sys.argv) > 1 else CSV_PATH
+    if len(sys.argv) > 2:
+        N_RUNS = int(sys.argv[2])  # e.g. python test_elimination.py tour250.csv 3
     total = len(VARIANTS) * N_RUNS
 
     check_variants()
-    print("Variant check: right number of survivors, no index twice, best kept "
-          "(except (mu, lambda)), no clones with no_duplicates.")
+    print(
+        "Variant check: right number of survivors, no index twice, best kept, "
+        "no clones with no_duplicates."
+    )
 
     print("=" * 96)
     print(f"Elimination benchmark on {csv_path}")
-    print(f"{len(VARIANTS)} variants x {N_RUNS} runs, default parameters of r0927848.optimize")
+    print(
+        f"{len(VARIANTS)} variants x {N_RUNS} runs, default parameters of r0927848.optimize"
+    )
     print("=" * 96)
 
     results = {v: [] for v in VARIANTS}
@@ -429,17 +383,27 @@ def main():
             f"{mx:11.2f} | {rk:8.2f} | {gens:6.0f} | {t:7.1f}s | {uq:6.2f} | {ed:5.2f} |"
         )
     print(line)
-    print("unique = fraction of distinct tours in the final population (1 = all different)")
-    print("edge   = mean edge distance between random pairs in the final population "
-          "(0 = identical, 1 = no shared edge)")
+    print(
+        "unique = fraction of distinct tours in the final population (1 = all different)"
+    )
+    print(
+        "edge   = mean edge distance between random pairs in the final population "
+        "(0 = identical, 1 = no shared edge)"
+    )
 
     best = rows[0]
     print()
-    print(f"BEST ELIMINATION: {best[0]}  (mean {best[1]:.2f} ± {best[2]:.2f}, avg rank {best[5]:.2f})")
+    print(
+        f"BEST ELIMINATION: {best[0]}  (mean {best[1]:.2f} ± {best[2]:.2f}, avg rank {best[5]:.2f})"
+    )
     runner = rows[1]
     gap = runner[1] - best[1]
     noise = max(best[2], runner[2])
-    verdict = "clear win" if gap > noise else "within run-to-run noise, more runs needed to be sure"
+    verdict = (
+        "clear win"
+        if gap > noise
+        else "within run-to-run noise, more runs needed to be sure"
+    )
     print(f"Runner-up:        {runner[0]}  (gap {gap:.2f} -> {verdict})")
     print(f"Total time:       {(time.time() - t_start) / 60:.1f} min")
 

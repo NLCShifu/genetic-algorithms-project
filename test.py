@@ -1,12 +1,20 @@
 import r0927848
+import sys
 import time
 import numpy as np
 import csv
 import json
 import os
 from datetime import datetime
+from numba import jit
 
 __build_hash__ = "447be2744c11fd5d50e5995e5c1801e89fee68b5f22965aecff55f0978405c24"
+
+
+@jit(nopython=True)
+def seed_numba(seed):
+    # numba code (e.g. the relocate LSO) has its own random generator
+    np.random.seed(seed)
 
 
 # Multiple-run testing generated with Microsoft Copilot.
@@ -15,12 +23,14 @@ if __name__ == "__main__":
     # =====================================
     # TEST CONFIGURATION
     # =====================================
-    filename = "./tour500.csv"
-    num_runs = 1
+    # Usage: python test.py [file] [runs]   e.g. python test.py tour250.csv 3
+    filename = sys.argv[1] if len(sys.argv) > 1 else "./tour500.csv"
+    num_runs = int(sys.argv[2]) if len(sys.argv) > 2 else 1
     log_interval = 100
 
+    # Parameters shared by every setup
     parameters = {
-        "p": 1000,
+        "p": 200,
         "k": 5,
         "c": 500,
         "mp": 0.1,
@@ -31,6 +41,26 @@ if __name__ == "__main__":
         "alpha": None,
         "beta": None,
         "greedy_ratio": 0.1,
+        "lso_probability": 0.1,
+        "q": 10,
+        "restart_interval": 100,
+        "restart_threshold": 0.1,
+        "restart_keep_ratio": 0.01,
+        "restart_mutation_passes": 5,
+    }
+
+    # Setups to compare: only what differs from `parameters`.
+    # Restart setups get a huge max_iter so they really use the whole time limit
+    # (with restart on, the convergence check is off, but max_iter still applies).
+    setups = {
+        # "baseline": {"elimination_method": "best", "restart": False},
+        # "round_robin": {"elimination_method": "round_robin", "restart": False},
+        # "restart": {"elimination_method": "best", "restart": True, "max_iter": 10**9},
+        "round_robin + restart": {
+            "elimination_method": "round_robin",
+            "restart": True,
+            "max_iter": 10**9,
+        },
     }
 
     # =====================================
@@ -45,10 +75,28 @@ if __name__ == "__main__":
         "num_runs": num_runs,
         "log_interval": log_interval,
         "parameters": parameters,
+        "setups": setups,
     }
 
     with open(os.path.join(output_dir, "test_config.json"), "w") as f:
         json.dump(config, f, indent=4)
+
+    # =====================================
+    # PRINT SETUP ONCE
+    # =====================================
+    print("\n========== TEST SETUP ==========")
+    print(f"File: {filename}")
+    print(f"Runs per setup: {num_runs}")
+    print(f"Logging interval: {log_interval}")
+
+    for key, value in parameters.items():
+        print(f"{key}: {value}")
+
+    print("\nSetups:")
+    for name, overrides in setups.items():
+        print(f"  {name:<22} {overrides}")
+
+    print("================================")
 
     # =====================================
     # STORAGE
@@ -56,99 +104,73 @@ if __name__ == "__main__":
     run_results = []
     all_history = []
 
-    best_overall_distance = float("inf")
-    best_overall_route = None
-
     # =====================================
-    # PRINT SETUP ONCE
-    # =====================================
-    print("\n========== TEST SETUP ==========")
-    print(f"File: {filename}")
-    print(f"Runs: {num_runs}")
-    print(f"Logging interval: {log_interval}")
-
-    for key, value in parameters.items():
-        print(f"{key}: {value}")
-
-    print("================================")
-
-    # =====================================
-    # MULTIPLE RUNS
+    # MULTIPLE RUNS PER SETUP
+    # Run i uses seed i in every setup -> same initial population
     # =====================================
     total_start = time.time()
 
-    for run in range(1, num_runs + 1):
+    for name, overrides in setups.items():
+        for run in range(1, num_runs + 1):
 
-        print(f"\n========== RUN {run}/{num_runs} ==========")
+            print(f"\n========== {name.upper()} | RUN {run}/{num_runs} ==========")
 
-        a = r0927848.r0927848()
+            np.random.seed(run)
+            seed_numba(run)
 
-        start_time = time.time()
+            a = r0927848.r0927848()
 
-        best_route, best_distance = a.optimize(
-            filename,
-            **parameters,
-            test_mode=True,
-            log_interval=log_interval,
-            init_print=False,
-        )
+            start_time = time.time()
 
-        elapsed_time = time.time() - start_time
+            best_route, best_distance = a.optimize(
+                filename,
+                **{**parameters, **overrides},
+                test_mode=True,
+                log_interval=log_interval,
+                init_print=False,
+            )
 
-        # Save run summary
-        run_results.append(
-            {
-                "run": run,
-                "best_distance": float(best_distance),
-                "runtime": float(elapsed_time),
-                "iterations": a.reporter.numIterations,
-                "stop_reason": a.stop_reason,
-            }
-        )
+            elapsed_time = time.time() - start_time
 
-        # Save generation history
-        for entry in a.test_history:
-            all_history.append(
+            # Save run summary
+            run_results.append(
                 {
+                    "setup": name,
                     "run": run,
-                    **entry,
+                    "best_distance": float(best_distance),
+                    "runtime": float(elapsed_time),
+                    "iterations": a.reporter.numIterations,
+                    "restarts": a.restart_count,
+                    "stop_reason": a.stop_reason,
+                    "final_uniqueness": a.test_history[-1]["uniqueness"],
+                    "final_edge_diversity": a.test_history[-1]["edge_diversity"],
+                    "best_route": " ".join(str(c) for c in best_route),
                 }
             )
 
-        # Track overall best solution
-        if best_distance < best_overall_distance:
-            best_overall_distance = best_distance
-            best_overall_route = best_route.copy()
+            # Save generation history
+            for entry in a.test_history:
+                all_history.append({"setup": name, "run": run, **entry})
 
-        print("\nRun summary:")
-        print(f"Best distance: {best_distance:.4f}")
-        print(f"Runtime: {elapsed_time:.2f} seconds")
-        print(f"Iterations: {a.reporter.numIterations}")
-        print(f"Stop reason: {a.stop_reason}")
+            print("\nRun summary:")
+            print(f"Best distance: {best_distance:.4f}")
+            print(f"Runtime: {elapsed_time:.2f} seconds")
+            print(f"Iterations: {a.reporter.numIterations}")
+            print(f"Restarts: {a.restart_count}")
+            print(f"Stop reason: {a.stop_reason}")
 
     total_runtime = time.time() - total_start
 
     # =====================================
-    # SAVE RUN RESULTS
+    # SAVE RUN RESULTS AND HISTORY
     # =====================================
-    run_fields = [
-        "run",
-        "best_distance",
-        "runtime",
-        "iterations",
-        "stop_reason",
-    ]
-
     with open(os.path.join(output_dir, "test_runs.csv"), "w", newline="") as f:
-
-        writer = csv.DictWriter(f, fieldnames=run_fields)
+        writer = csv.DictWriter(f, fieldnames=list(run_results[0].keys()))
         writer.writeheader()
         writer.writerows(run_results)
 
-    # =====================================
-    # SAVE GENERATION HISTORY
-    # =====================================
     history_fields = [
+        "setup",
         "run",
         "generation",
         "uniqueness",
@@ -158,24 +180,30 @@ if __name__ == "__main__":
     ]
 
     with open(os.path.join(output_dir, "test_history.csv"), "w", newline="") as f:
-
         writer = csv.DictWriter(f, fieldnames=history_fields)
         writer.writeheader()
         writer.writerows(all_history)
 
     # =====================================
-    # AVERAGE PER LOGGED GENERATION
+    # AVERAGE PER LOGGED GENERATION (per setup)
     # =====================================
-    generations = sorted(set(entry["generation"] for entry in all_history))
-
     average_history = []
 
-    for generation in generations:
+    for name in setups:
+        setup_history = [e for e in all_history if e["setup"] == name]
+        generations = sorted(set(e["generation"] for e in setup_history))
 
-        entries = [entry for entry in all_history if entry["generation"] == generation]
+        print(f"\n========== AVERAGE PER GENERATION: {name} ==========")
+        print(
+            f"{'Gen':>6} {'Runs':>5} {'Best':>12} {'Mean':>12} "
+            f"{'Unique':>10} {'Edges':>10}"
+        )
+        print("-" * 65)
 
-        average_history.append(
-            {
+        for generation in generations:
+            entries = [e for e in setup_history if e["generation"] == generation]
+            row = {
+                "setup": name,
                 "generation": generation,
                 "runs": len(entries),
                 "best_distance": np.mean([e["best_distance"] for e in entries]),
@@ -183,70 +211,85 @@ if __name__ == "__main__":
                 "uniqueness": np.mean([e["uniqueness"] for e in entries]),
                 "edge_diversity": np.mean([e["edge_diversity"] for e in entries]),
             }
-        )
-
-    # =====================================
-    # PRINT AVERAGE TABLE
-    # =====================================
-    print("\n========== AVERAGE PER GENERATION ==========")
-
-    print(
-        f"{'Gen':>6} "
-        f"{'Runs':>5} "
-        f"{'Best':>12} "
-        f"{'Mean':>12} "
-        f"{'Unique':>10} "
-        f"{'Edges':>10}"
-    )
-
-    print("-" * 65)
-
-    for entry in average_history:
-        print(
-            f"{entry['generation']:6d} "
-            f"{entry['runs']:5d} "
-            f"{entry['best_distance']:12.4f} "
-            f"{entry['mean_distance']:12.4f} "
-            f"{entry['uniqueness']:10.4f} "
-            f"{entry['edge_diversity']:10.4f}"
-        )
-
-    # =====================================
-    # SAVE AVERAGE HISTORY
-    # =====================================
-    average_fields = [
-        "generation",
-        "runs",
-        "best_distance",
-        "mean_distance",
-        "uniqueness",
-        "edge_diversity",
-    ]
+            average_history.append(row)
+            print(
+                f"{row['generation']:6d} {row['runs']:5d} "
+                f"{row['best_distance']:12.4f} {row['mean_distance']:12.4f} "
+                f"{row['uniqueness']:10.4f} {row['edge_diversity']:10.4f}"
+            )
 
     with open(os.path.join(output_dir, "test_averages.csv"), "w", newline="") as f:
-
-        writer = csv.DictWriter(f, fieldnames=average_fields)
+        writer = csv.DictWriter(f, fieldnames=list(average_history[0].keys()))
         writer.writeheader()
         writer.writerows(average_history)
 
     # =====================================
-    # FINAL STATISTICS
+    # COMPARISON TABLE
     # =====================================
-    distances = np.array([result["best_distance"] for result in run_results])
+    rows = []
+    for name in setups:
+        results = [r for r in run_results if r["setup"] == name]
+        distances = np.array([r["best_distance"] for r in results])
+        rows.append(
+            {
+                "setup": name,
+                "mean": distances.mean(),
+                "std": distances.std(),
+                "best": distances.min(),
+                "worst": distances.max(),
+                "iterations": np.mean([r["iterations"] for r in results]),
+                "restarts": np.mean([r["restarts"] for r in results]),
+                "runtime": np.mean([r["runtime"] for r in results]),
+                "unique": np.mean([r["final_uniqueness"] for r in results]),
+                "edges": np.mean([r["final_edge_diversity"] for r in results]),
+            }
+        )
+    rows.sort(key=lambda r: r["mean"])
 
-    runtimes = np.array([result["runtime"] for result in run_results])
+    header = (
+        f"| {'#':>2} | {'setup':<22} | {'mean':>12} | {'std':>9} | {'best':>12} | "
+        f"{'worst':>12} | {'gens':>7} | {'restarts':>8} | {'time':>8} | "
+        f"{'unique':>6} | {'edges':>5} |"
+    )
+    line = "+" + "-" * (len(header) - 2) + "+"
 
-    iterations = np.array([result["iterations"] for result in run_results])
+    print(
+        f"\n========== COMPARISON ({filename}, {num_runs} run(s) per setup) =========="
+    )
+    print("tour length, lower is better; sorted by mean")
+    print(line)
+    print(header)
+    print(line)
+    for i, r in enumerate(rows, start=1):
+        print(
+            f"| {i:>2} | {r['setup']:<22} | {r['mean']:12.2f} | {r['std']:9.2f} | "
+            f"{r['best']:12.2f} | {r['worst']:12.2f} | {r['iterations']:7.0f} | "
+            f"{r['restarts']:8.1f} | {r['runtime']:7.1f}s | {r['unique']:6.2f} | "
+            f"{r['edges']:5.2f} |"
+        )
+    print(line)
+    print("unique / edges = diversity of the final population")
 
-    print("\n========== FINAL RESULTS ==========")
-    print(f"Number of runs: {num_runs}")
-    print(f"Mean distance: {np.mean(distances):.4f}")
-    print(f"Median distance: {np.median(distances):.4f}")
-    print(f"Std distance: {np.std(distances):.4f}")
-    print(f"Best distance: {best_overall_distance:.4f}")
-    print(f"Mean iterations: {np.mean(iterations):.1f}")
-    print(f"Mean runtime: {np.mean(runtimes):.2f} seconds")
+    winner = rows[0]
+    print(
+        f"\nBEST SETUP: {winner['setup']}  (mean {winner['mean']:.4f} ± {winner['std']:.4f})"
+    )
+    if len(rows) > 1:
+        runner = rows[1]
+        gap = runner["mean"] - winner["mean"]
+        noise = max(winner["std"], runner["std"])
+        if num_runs < 2:
+            verdict = "only 1 run, cannot tell noise from a real difference"
+        elif gap > noise:
+            verdict = "clear win"
+        else:
+            verdict = "within run-to-run noise, more runs needed to be sure"
+        print(f"Runner-up:  {runner['setup']}  (gap {gap:.4f} -> {verdict})")
+
+    best_run = min(run_results, key=lambda r: r["best_distance"])
+    print(
+        f"Best tour overall: {best_run['best_distance']:.4f} ({best_run['setup']}, run {best_run['run']})"
+    )
     print(f"Total runtime: {total_runtime:.2f} seconds")
-    print(f"Best route: {best_overall_route}")
     print(f"\nResults saved in: {output_dir}")
     print("===================================")

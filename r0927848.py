@@ -397,6 +397,133 @@ class r0927848:
         keep = order[:target_size]
         return population[keep], scores[keep]
 
+    # Vectorized round-robin elimination generated with Microsoft Copilot.
+    def round_robin_elimination(self, population, D, target_size, q=10):
+        """
+        Vectorized round-robin elimination.
+
+        Each individual competes against q random opponents.
+        Opponents are sampled with replacement, including self.
+
+        A win is awarded when the individual's tour is shorter.
+        The target_size individuals with the most wins survive.
+        Ties are broken randomly.
+
+        Returns
+        -------
+        tuple
+            (selected_population, selected_scores)
+        """
+        pool_size = population.shape[0]
+
+        if q < 1:
+            raise ValueError("q must be at least 1")
+
+        # Evaluate population once
+        scores = population_distance(population, D)
+
+        # Generate all opponent indices at once
+        opponents = np.random.randint(0, pool_size, size=(pool_size, q))
+
+        # Compare every individual against its q opponents
+        wins = np.sum(scores[:, None] > scores[opponents], axis=1)
+
+        # Random tie-breaking
+        random_order = np.random.permutation(pool_size)
+        order = random_order[np.argsort(-wins[random_order], kind="stable")]
+
+        # Keep individuals with the most wins
+        keep = order[:target_size]
+
+        return population[keep], scores[keep]
+
+    # Diversity-based restart generated with Microsoft Copilot.
+    def restart_population(
+        self,
+        population,
+        D,
+        keep_ratio=0.1,
+        mutation_passes=5,
+        m_max=10,
+    ):
+        """
+        Restart population while preserving the best unique tours.
+
+        Parameters
+        ----------
+        population : ndarray
+            Current population.
+        D : ndarray
+            Distance matrix.
+        keep_ratio : float
+            Fraction of population preserved as unique elites.
+        mutation_passes : int
+            Number of mutation passes applied to new individuals.
+        m_max : int
+            Maximum mutation segment length.
+
+        Returns
+        -------
+        tuple
+            (new_population, new_scores)
+        """
+        p, n = population.shape
+
+        if not 0.0 < keep_ratio <= 1.0:
+            raise ValueError("keep_ratio must be between 0 and 1")
+
+        if mutation_passes < 1:
+            raise ValueError("mutation_passes must be at least 1")
+
+        # Evaluate and sort population by quality
+        scores = population_distance(population, D)
+        order = np.argsort(scores)[::-1]
+
+        # Keep the best unique individuals
+        keep_count = max(1, int(p * keep_ratio))
+
+        unique_elites = []
+        seen = set()
+
+        for idx in order:
+            tour = population[idx]
+            key = tuple(tour)
+
+            if key not in seen:
+                seen.add(key)
+                unique_elites.append(tour.copy())
+
+            if len(unique_elites) >= keep_count:
+                break
+
+        elites = np.asarray(unique_elites, dtype=np.int64)
+
+        # Generate the remaining population from elite copies
+        new_population = np.empty_like(population)
+
+        elite_count = len(elites)
+        new_population[:elite_count] = elites
+
+        remaining = p - elite_count
+
+        if remaining > 0:
+
+            # Sample elite parents with replacement
+            parent_indices = np.random.randint(0, elite_count, size=remaining)
+            new_population[elite_count:] = elites[parent_indices]
+
+            # Apply several mutation passes to the copies
+            for _ in range(mutation_passes):
+                new_population[elite_count:] = self.mutation(
+                    new_population[elite_count:],
+                    mp=1.0,
+                    m_max=m_max,
+                )
+
+        new_scores = population_distance(new_population, D)
+
+        return new_population, new_scores
+
     # Convergence check generated with Microsoft Copilot.
     def convergence_check(
         self, current_best, previous_best, stable_iterations, tol, patience
@@ -432,6 +559,16 @@ class r0927848:
         test_mode=False,
         log_interval=100,
         greedy_ratio=0.1,
+        lso_probability=0.1,
+        # New elimination parameters
+        elimination_method="best",
+        q=10,
+        # New restart parameters
+        restart=False,
+        restart_interval=100,
+        restart_threshold=0.1,
+        restart_keep_ratio=0.1,
+        restart_mutation_passes=5,
     ):
         """
         Main optimization loop.
@@ -481,6 +618,15 @@ class r0927848:
                 f"Greedy initialization: {greedy_ratio * 100:.1f}% of cities "
                 f"({min(p, int(D.shape[0] * greedy_ratio))} tours)"
             )
+            print(f"Elimination: {elimination_method}")
+            print(f"Round-robin q: {q}")
+            print(f"Restart enabled: {restart}")
+
+            if restart:
+                print(f"Restart interval: {restart_interval}")
+                print(f"Restart threshold: {restart_threshold}")
+                print(f"Restart keep ratio: {restart_keep_ratio}")
+                print(f"Restart mutation passes: {restart_mutation_passes}")
             print("===========================")
 
         population = self.distance_matrix.init_population(p, greedy_ratio=greedy_ratio)
@@ -495,6 +641,19 @@ class r0927848:
         # Test mode logging generated with Microsoft Copilot.
         self.test_history = []
         self.stop_reason = None
+
+        # Restart tracking generated with Microsoft Copilot.
+        self.restart_count = 0
+
+        if elimination_method not in ("best", "round_robin"):
+            raise ValueError("Invalid elimination method")
+
+        if restart:
+            if restart_interval < 1:
+                raise ValueError("restart_interval must be at least 1")
+
+            if not 0.0 <= restart_threshold <= 1.0:
+                raise ValueError("restart_threshold must be between 0 and 1")
 
         if test_mode and log_interval < 1:
             raise ValueError("log_interval must be at least 1")
@@ -520,6 +679,7 @@ class r0927848:
                 f"Edges: {edge_diversity:.4f}"
             )
 
+        m_max = max(2, int(max_seg_length * population.shape[1]))
         # Iteration to be sure it does not run forever.
         for generation in range(max_iter):
 
@@ -527,11 +687,36 @@ class r0927848:
             if test_mode and generation % log_interval == 0:
                 log_population(generation)
 
+            # =====================================
+            # Diversity-based restart
+            # =====================================
+            if restart and generation > 0 and generation % restart_interval == 0:
+
+                uniqueness, edge_diversity = self.population_diversity(population)
+
+                if edge_diversity < restart_threshold:
+
+                    population, scores = self.restart_population(
+                        population,
+                        D,
+                        keep_ratio=restart_keep_ratio,
+                        mutation_passes=restart_mutation_passes,
+                        m_max=m_max,
+                    )
+
+                    self.restart_count += 1
+
+                    if test_mode:
+                        print(
+                            f"\n[RESTART {self.restart_count}] "
+                            f"Generation {generation} | "
+                            f"Edge diversity: {edge_diversity:.4f}"
+                        )
+
             # Selection
             parents, objectives = self.selection(
                 k, population, scores, n_selected=2 * c
             )
-            m_max = max(2, int(max_seg_length * population.shape[1]))
 
             # Recombination and mutation
             children = self.recombination(
@@ -541,14 +726,39 @@ class r0927848:
 
             # Local Search Optimization (Relocate)
             children = apply_relocate_lso(
-                children, D, probability=0.10, max_improvements=5, max_attempts=30
+                children,
+                D,
+                probability=lso_probability,
+                max_improvements=5,
+                max_attempts=30,
             )
 
             mutants = self.mutation(
                 population.copy(), 1.0, m_max
             )  # mutated copies of parents
+            # =====================================
+            # Elimination
+            # =====================================
             pool = np.vstack((population, children, mutants))
-            population, scores = self.elimination(pool, D, p)
+
+            if elimination_method == "round_robin":
+                population, scores = self.round_robin_elimination(pool, D, p, q=q)
+            else:
+                population, scores = self.elimination(pool, D, p)
+
+            # =====================================
+            # Preserve best individual
+            # =====================================
+            pool_scores = population_distance(pool, D)
+            pool_best_idx = np.argmax(pool_scores)
+
+            pool_best = pool[pool_best_idx]
+            pool_best_score = pool_scores[pool_best_idx]
+
+            if pool_best_score > np.max(scores):
+                worst_idx = np.argmin(scores)
+                population[worst_idx] = pool_best.copy()
+                scores[worst_idx] = pool_best_score
 
             # Reporting
             best_idx = np.argmax(scores)
@@ -563,17 +773,26 @@ class r0927848:
                 self.stop_reason = "Time limit reached"
                 break
 
+            # =====================================
             # Convergence check
-            scores = population_distance(population, D)
-            current_best = np.max(scores)
-            converged, stable_iterations = self.convergence_check(
-                current_best, previous_best, stable_iterations, tol, patience
-            )
+            # =====================================
+            if not restart:
 
-            previous_best = current_best
-            if converged:
-                self.stop_reason = "Convergence reached"
-                break
+                current_best = np.max(scores)
+
+                converged, stable_iterations = self.convergence_check(
+                    current_best,
+                    previous_best,
+                    stable_iterations,
+                    tol,
+                    patience,
+                )
+
+                previous_best = current_best
+
+                if converged:
+                    self.stop_reason = "Convergence reached"
+                    break
 
             # Return best solution
 
@@ -595,5 +814,6 @@ class r0927848:
 
             print(f"\nStopped: {self.stop_reason}")
             print(f"Total generations: {final_generation}")
+            print(f"Total restarts: {self.restart_count}")
 
         return best_ever_solution, best_ever_objective
