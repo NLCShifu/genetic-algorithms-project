@@ -1,0 +1,29 @@
+{
+    "filename": "./tour750.csv",
+    "num_runs": 2,
+    "crowding_k": 10,
+    "round_robin_q": 10,
+    "log_interval": 100,
+    "base_seed": 12345,
+    "parameters": {
+        "p": 1000,
+        "k": 5,
+        "c": 0.25,
+        "mp": 0.1,
+        "max_seg_length": 1,
+        "tol": 1e-05,
+        "patience": 200,
+        "max_iter": 5000,
+        "alpha": null,
+        "beta": null,
+        "greedy_ratio": 0.1,
+        "lso_probability": 0.1,
+        "restart": false,
+        "convergence": false,
+        "candidate_k": 10
+    },
+    "configurations": [
+        "Round Robin",
+        "Crowding"
+    ]
+}

@@ -26,22 +26,23 @@ if __name__ == "__main__":
     # Usage: python test.py [file] [runs]   e.g. python test.py tour250.csv 3
     filename = sys.argv[1] if len(sys.argv) > 1 else "./tour500.csv"
     num_runs = int(sys.argv[2]) if len(sys.argv) > 2 else 1
-    log_interval = 100
+    log_interval = 10
 
     # Parameters shared by every setup
     parameters = {
-        "p": 200,
+        "p": 600,
         "k": 5,
-        "c": 500,
+        "c": 0.25,
         "mp": 0.1,
         "max_seg_length": 1,
         "tol": 1e-5,
-        "patience": 200,
-        "max_iter": 5000,
+        "patience": 10**9,
+        "max_iter": 10**9,
         "alpha": None,
         "beta": None,
         "greedy_ratio": 0.1,
-        "lso_probability": 0.1,
+        "lso_probability": 1,
+        "candidate_k": 20,
         "q": 10,
         "restart_interval": 100,
         "restart_threshold": 0.1,
@@ -54,13 +55,13 @@ if __name__ == "__main__":
     # (with restart on, the convergence check is off, but max_iter still applies).
     setups = {
         # "baseline": {"elimination_method": "best", "restart": False},
-        # "round_robin": {"elimination_method": "round_robin", "restart": False},
+        "round_robin": {"elimination_method": "round_robin", "restart": False},
         # "restart": {"elimination_method": "best", "restart": True, "max_iter": 10**9},
-        "round_robin + restart": {
-            "elimination_method": "round_robin",
-            "restart": True,
-            "max_iter": 10**9,
-        },
+        # "round_robin + restart": {
+        #     "elimination_method": "round_robin",
+        #     "restart": True,
+        #     "max_iter": 10**9,
+        # },
     }
 
     # =====================================
@@ -173,6 +174,7 @@ if __name__ == "__main__":
         "setup",
         "run",
         "generation",
+        "time",
         "uniqueness",
         "edge_diversity",
         "best_distance",
@@ -195,10 +197,10 @@ if __name__ == "__main__":
 
         print(f"\n========== AVERAGE PER GENERATION: {name} ==========")
         print(
-            f"{'Gen':>6} {'Runs':>5} {'Best':>12} {'Mean':>12} "
+            f"{'Gen':>6} {'Runs':>5} {'Time':>8} {'Best':>12} {'Mean':>12} "
             f"{'Unique':>10} {'Edges':>10}"
         )
-        print("-" * 65)
+        print("-" * 74)
 
         for generation in generations:
             entries = [e for e in setup_history if e["generation"] == generation]
@@ -206,6 +208,7 @@ if __name__ == "__main__":
                 "setup": name,
                 "generation": generation,
                 "runs": len(entries),
+                "time": np.mean([e["time"] for e in entries]),
                 "best_distance": np.mean([e["best_distance"] for e in entries]),
                 "mean_distance": np.mean([e["mean_distance"] for e in entries]),
                 "uniqueness": np.mean([e["uniqueness"] for e in entries]),
@@ -213,7 +216,7 @@ if __name__ == "__main__":
             }
             average_history.append(row)
             print(
-                f"{row['generation']:6d} {row['runs']:5d} "
+                f"{row['generation']:6d} {row['runs']:5d} {row['time']:7.1f}s "
                 f"{row['best_distance']:12.4f} {row['mean_distance']:12.4f} "
                 f"{row['uniqueness']:10.4f} {row['edge_diversity']:10.4f}"
             )

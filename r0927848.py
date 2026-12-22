@@ -1,5 +1,7 @@
+import time
+
 import numpy as np
-from numba import jit
+from numba import jit, njit, prange, set_num_threads
 import Reporter
 
 
@@ -57,86 +59,186 @@ def population_distance(population, D):
     return scores
 
 
-# Relocate local search generated with Microsoft Copilot.
-@jit(nopython=True)
-def relocate_lso(tour, D, max_improvements=5, max_attempts=30):
+# Candidate-list construction generated with Microsoft Copilot.
+def build_candidate_lists(D, k=10):
     """
-    Randomized first-improvement relocate local search.
-
-    Removes one city and inserts it at another position.
-    Only accepts improving moves.
-
-    Parameters
-    ----------
-    tour : ndarray
-        Chromosome containing cities 1,...,n-1.
-    D : ndarray
-        Distance matrix.
-    max_improvements : int
-        Maximum number of accepted improvements.
-    max_attempts : int
-        Maximum number of relocation attempts.
-
+    Build nearest predecessor and successor lists.
+    predecessors[B]: cities F minimizing D[F, B]
+    successors[C]: cities G minimizing D[C, G]
+    Infinite edges and self-connections are excluded.
     Returns
     -------
-    ndarray
-        Improved tour (modified in place).
+    tuple
+        (predecessors, successors), each of shape (n, k).
+        Missing candidates are represented by -1.
     """
-    n = len(tour)
+    if k < 1:
+        raise ValueError("k must be at least 1")
+    n = D.shape[0]
+    count = min(k, n - 1)
+    predecessors = np.full((n, k), -1, dtype=np.int64)
+    successors = np.full((n, k), -1, dtype=np.int64)
+    for city in range(n):
+        # =====================================
+        # Nearest predecessors of city
+        # =====================================
+        pred_distances = D[:, city].copy()
+        pred_distances[~np.isfinite(pred_distances)] = np.inf
+        pred_distances[city] = np.inf
+        nearest_pred = np.argpartition(pred_distances, count - 1)[:count]
+        nearest_pred = nearest_pred[np.argsort(pred_distances[nearest_pred])]
+        nearest_pred = nearest_pred[np.isfinite(pred_distances[nearest_pred])]
+        predecessors[city, : len(nearest_pred)] = nearest_pred
+        # =====================================
+        # Nearest successors of city
+        # =====================================
+        succ_distances = D[city, :].copy()
+        succ_distances[~np.isfinite(succ_distances)] = np.inf
+        succ_distances[city] = np.inf
+        nearest_succ = np.argpartition(succ_distances, count - 1)[:count]
+        nearest_succ = nearest_succ[np.argsort(succ_distances[nearest_succ])]
+        nearest_succ = nearest_succ[np.isfinite(succ_distances[nearest_succ])]
+        successors[city, : len(nearest_succ)] = nearest_succ
+    return predecessors, successors
 
+
+# Parallel-ready Or-opt generated with Microsoft Copilot.
+@njit
+def or_opt_lso(tour, D, predecessors, successors, max_passes=5):
+    """
+    Candidate-list Or-opt for asymmetric TSP.
+    Moves segments of 1 to 3 cities without reversing them.
+    Uses both:
+    - Nearest predecessors of B (F -> B)
+    - Nearest successors of C (C -> G)
+    Uses O(1) edge-delta evaluation.
+    """
+    n = tour.shape[0]
     if n < 2:
         return tour
-
-    best_score = candidate_distance(tour, D)
-    improvements = 0
-
-    for _ in range(max_attempts):
-
-        i = np.random.randint(0, n)
-        j = np.random.randint(0, n)
-
-        if i == j:
-            continue
-
-        candidate = tour.copy()
-        city = candidate[i]
-
-        # Remove city and insert at position j
-        if i < j:
-            for k in range(i, j):
-                candidate[k] = candidate[k + 1]
-        else:
-            for k in range(i, j, -1):
-                candidate[k] = candidate[k - 1]
-
-        candidate[j] = city
-
-        # Accept only improving moves
-        new_score = candidate_distance(candidate, D)
-
-        if new_score > best_score + 1e-12:
-            tour[:] = candidate
-            best_score = new_score
-            improvements += 1
-
-            if improvements >= max_improvements:
-                break
-
+    positions = np.empty(D.shape[0], dtype=np.int64)
+    positions[0] = -1
+    for i in range(n):
+        positions[tour[i]] = i
+    # Duplicate detection generated with Microsoft Copilot.
+    checked = np.zeros(n + 1, dtype=np.int32)
+    stamp = 0
+    for _ in range(max_passes):
+        improved = False
+        for length in range(1, min(3, n - 1) + 1):
+            for start in range(n - length + 1):
+                end = start + length - 1
+                A = 0 if start == 0 else tour[start - 1]
+                B = tour[start]
+                C = tour[end]
+                E = 0 if end == n - 1 else tour[end + 1]
+                # Fixed edges for this segment
+                old1 = D[A, B]
+                old2 = D[C, E]
+                new1 = D[A, E]
+                # Store segment without array allocation
+                s1 = tour[start]
+                s2 = tour[start + 1] if length >= 2 else -1
+                s3 = tour[start + 2] if length == 3 else -1
+                # Track insertion positions already checked
+                stamp += 1
+                # Check predecessor and successor candidates
+                segment_improved = False
+                for candidate_type in range(2):
+                    if candidate_type == 0:
+                        candidate_count = predecessors.shape[1]
+                    else:
+                        candidate_count = successors.shape[1]
+                    for candidate_idx in range(candidate_count):
+                        if candidate_type == 0:
+                            # Insert after F
+                            F = predecessors[B, candidate_idx]
+                            if F == -1:
+                                continue
+                            insert_after = positions[F]
+                        else:
+                            # Insert before G
+                            G = successors[C, candidate_idx]
+                            if G == -1:
+                                continue
+                            insert_after = n - 1 if G == 0 else positions[G] - 1
+                        # Ignore invalid insertion positions
+                        if insert_after < -1 or insert_after >= n:
+                            continue
+                        # Avoid duplicate insertion positions
+                        checked_idx = insert_after + 1
+                        if checked[checked_idx] == stamp:
+                            continue
+                        checked[checked_idx] = stamp
+                        # Cannot insert within or adjacent to segment
+                        if start - 1 <= insert_after <= end:
+                            continue
+                        F = 0 if insert_after == -1 else tour[insert_after]
+                        G = 0 if insert_after == n - 1 else tour[insert_after + 1]
+                        old3 = D[F, G]
+                        new2 = D[F, B]
+                        new3 = D[C, G]
+                        # Finite-penalty edge delta
+                        old_cost = old1 + old2 + old3
+                        new_cost = new1 + new2 + new3
+                        if new_cost >= old_cost - 1e-12:
+                            continue
+                        # =====================================
+                        # Apply relocation
+                        # =====================================
+                        if insert_after < start:
+                            for i in range(start - 1, insert_after, -1):
+                                tour[i + length] = tour[i]
+                            new_start = insert_after + 1
+                        else:
+                            for i in range(end + 1, insert_after + 1):
+                                tour[i - length] = tour[i]
+                            new_start = insert_after - length + 1
+                        # Restore segment
+                        tour[new_start] = s1
+                        if length >= 2:
+                            tour[new_start + 1] = s2
+                        if length == 3:
+                            tour[new_start + 2] = s3
+                        # Update affected city positions
+                        lo = min(start, new_start)
+                        hi = max(end, new_start + length - 1)
+                        for i in range(lo, hi + 1):
+                            positions[tour[i]] = i
+                        improved = True
+                        segment_improved = True
+                        # Stop checking candidates for this segment
+                        break
+                    if segment_improved:
+                        break
+        if not improved:
+            break
     return tour
 
 
-@jit(nopython=True)
-def apply_relocate_lso(
-    children, D, probability=0.1, max_improvements=5, max_attempts=30
+# Two-thread Or-opt application generated with Microsoft Copilot.
+@njit(parallel=True)
+def apply_or_opt_lso(
+    children,
+    D,
+    predecessors,
+    successors,
+    probability=0.1,
+    max_passes=5,
 ):
     """
-    Apply relocate LSO independently to children
-    with the specified probability.
+    Apply Or-opt to children in parallel.
+    Each child is optimized independently.
     """
-    for i in range(children.shape[0]):
+    for i in prange(children.shape[0]):
         if np.random.random() < probability:
-            relocate_lso(children[i], D, max_improvements, max_attempts)
-
+            or_opt_lso(
+                children[i],
+                D,
+                predecessors,
+                successors,
+                max_passes,
+            )
     return children
 
 
@@ -145,13 +247,39 @@ class DistanceMatrix:
     Distance matrix object.
     """
 
+    # Finite distance penalty generated with Microsoft Copilot.
     def __init__(self, csv_path):
-        file = open(csv_path)
-        self.D = np.loadtxt(file, delimiter=",")
-        file.close()
+        self.original_D = np.loadtxt(csv_path, delimiter=",")
+
+        n = self.original_D.shape[0]
+
+        # Get finite distances
+        finite_values = self.original_D[np.isfinite(self.original_D)]
+
+        if finite_values.size == 0:
+            raise ValueError("Distance matrix contains no finite distances")
+
+        if np.any(finite_values < 0):
+            raise ValueError("This penalty calculation requires nonnegative distances")
+
+        # Maximum finite edge distance
+        max_distance = np.max(finite_values)
+
+        # Penalty larger than any possible finite tour cost
+        self.penalty = (n + 1) * max_distance
+
+        # Replace infinite distances with finite penalty
+        self.D = self.original_D.copy()
+        self.D[~np.isfinite(self.D)] = self.penalty
 
     # Mixed greedy/random initialization generated with Microsoft Copilot.
-    def init_population(self, p, greedy_ratio=0.2):
+    def init_population(
+        self,
+        p,
+        greedy_ratio=0.2,
+        predecessors=None,
+        successors=None,
+    ):
         """
         Initialize population using greedy and random tours.
 
@@ -200,9 +328,17 @@ class DistanceMatrix:
                 best_distance = float("inf")
 
                 for city in range(n):
-                    if not visited[city] and self.D[current_city, city] < best_distance:
-                        best_distance = self.D[current_city, city]
+                    if (
+                        not visited[city]
+                        and self.original_D[current_city, city] < best_distance
+                    ):
+                        best_distance = self.original_D[current_city, city]
                         best_city = city
+
+                if best_city == -1:
+                    # Dead end: every unvisited city is unreachable; take a random one
+                    unvisited = np.flatnonzero(~visited)
+                    best_city = unvisited[np.random.randint(len(unvisited))]
 
                 tour[j] = best_city
                 visited[best_city] = True
@@ -213,7 +349,16 @@ class DistanceMatrix:
             rotated_tour = np.roll(tour, -zero_idx)
 
             # Store chromosome without city 0
-            population[i] = rotated_tour[1:]
+            greedy_tour = rotated_tour[1:].copy()
+            if predecessors is not None and successors is not None:
+                greedy_tour = or_opt_lso(
+                    greedy_tour,
+                    self.D,
+                    predecessors,
+                    successors,
+                    max_passes=5,
+                )
+            population[i] = greedy_tour
 
         # Random initialization
         base = np.arange(1, n, dtype=np.int64)
@@ -235,6 +380,8 @@ class r0927848:
     def __init__(self):
         self.distance_matrix = None
         self.reporter = Reporter.Reporter(self.__class__.__name__)
+        # Own generator for diversity measurement (reseeded in optimize)
+        self.diversity_rng = np.random.default_rng(0)
 
     def objective_function(self, candidates, D):
         """
@@ -267,7 +414,7 @@ class r0927848:
     # Population diversity measurement generated with Microsoft Copilot.
     def population_diversity(self, population, n_pairs=200):
         p, n = population.shape
-        rng = np.random.default_rng()
+        rng = self.diversity_rng
 
         # 1. Uniqueness: fraction of distinct tours
         uniqueness = np.unique(population, axis=0).shape[0] / p
@@ -524,6 +671,36 @@ class r0927848:
 
         return new_population, new_scores
 
+    # Tour feasibility check generated with Microsoft Copilot.
+    def check_feasibility(self, tour):
+        """
+        Check whether a tour contains forbidden edges.
+
+        Accepts a chromosome without city 0 or a full tour
+        beginning with city 0.
+
+        Returns
+        -------
+        tuple
+            (is_feasible, forbidden_edges)
+        """
+        D = self.distance_matrix.original_D
+
+        if tour[0] == 0:
+            route = tour
+        else:
+            route = np.concatenate(([0], tour))
+
+        full_route = np.concatenate((route, [0]))
+
+        forbidden_edges = 0
+
+        for i in range(len(full_route) - 1):
+            if not np.isfinite(D[full_route[i], full_route[i + 1]]):
+                forbidden_edges += 1
+
+        return forbidden_edges == 0, forbidden_edges
+
     # Convergence check generated with Microsoft Copilot.
     def convergence_check(
         self, current_best, previous_best, stable_iterations, tol, patience
@@ -547,7 +724,7 @@ class r0927848:
         csv_path,
         p=1000,
         k=5,
-        c=500,
+        c=0.25,
         mp=0.1,
         max_seg_length=1,
         tol=1e-5,
@@ -559,7 +736,7 @@ class r0927848:
         test_mode=False,
         log_interval=100,
         greedy_ratio=0.1,
-        lso_probability=0.1,
+        lso_probability=1,
         # New elimination parameters
         elimination_method="best",
         q=10,
@@ -569,6 +746,8 @@ class r0927848:
         restart_threshold=0.1,
         restart_keep_ratio=0.1,
         restart_mutation_passes=5,
+        convergence=False,
+        candidate_k=10,
     ):
         """
         Main optimization loop.
@@ -601,6 +780,14 @@ class r0927848:
         """
         self.distance_matrix = DistanceMatrix(csv_path)
         D = self.distance_matrix.D
+        # Build candidate lists once per optimization run
+        predecessors, successors = build_candidate_lists(
+            self.distance_matrix.original_D,
+            k=candidate_k,
+        )
+        # Limit Numba parallel execution to two threads
+        set_num_threads(2)
+        n_children = int(c * p)
 
         if init_print:
             print("========== SETUP ==========")
@@ -620,6 +807,9 @@ class r0927848:
             )
             print(f"Elimination: {elimination_method}")
             print(f"Round-robin q: {q}")
+            print(f"Or-opt probability: {lso_probability}")
+            print(f"Or-opt candidate list size: {candidate_k}")
+            print("Or-opt threads: 2")
             print(f"Restart enabled: {restart}")
 
             if restart:
@@ -627,9 +817,23 @@ class r0927848:
                 print(f"Restart threshold: {restart_threshold}")
                 print(f"Restart keep ratio: {restart_keep_ratio}")
                 print(f"Restart mutation passes: {restart_mutation_passes}")
+            print(f"Infinite edge penalty: {self.distance_matrix.penalty:.2f}")
+            print(
+                f"Forbidden edges: "
+                f"{np.sum(~np.isfinite(self.distance_matrix.original_D))}"
+            )
             print("===========================")
 
-        population = self.distance_matrix.init_population(p, greedy_ratio=greedy_ratio)
+        # Seed the diversity generator from numpy's global state, so runs with
+        # the same np.random.seed measure diversity (and restart) identically
+        self.diversity_rng = np.random.default_rng(np.random.randint(0, 2**31 - 1))
+
+        population = self.distance_matrix.init_population(
+            p,
+            greedy_ratio=greedy_ratio,
+            predecessors=predecessors,
+            successors=successors,
+        )
         scores = population_distance(population, D)
         stable_iterations = 0
         previous_best = None
@@ -663,6 +867,7 @@ class r0927848:
 
             entry = {
                 "generation": generation,
+                "time": time.time() - self.reporter.startTime,
                 "uniqueness": float(uniqueness),
                 "edge_diversity": float(edge_diversity),
                 "best_distance": float(-np.max(scores)),
@@ -673,6 +878,7 @@ class r0927848:
 
             print(
                 f"Gen {generation:5d} | "
+                f"Time: {entry['time']:6.1f}s | "
                 f"Best: {entry['best_distance']:12.4f} | "
                 f"Mean: {entry['mean_distance']:12.4f} | "
                 f"Unique: {uniqueness:.4f} | "
@@ -680,16 +886,16 @@ class r0927848:
             )
 
         m_max = max(2, int(max_seg_length * population.shape[1]))
+
+        generation = 0
         # Iteration to be sure it does not run forever.
-        for generation in range(max_iter):
+        while True:
 
             # Test mode: log population statistics at fixed intervals
             if test_mode and generation % log_interval == 0:
                 log_population(generation)
 
-            # =====================================
             # Diversity-based restart
-            # =====================================
             if restart and generation > 0 and generation % restart_interval == 0:
 
                 uniqueness, edge_diversity = self.population_diversity(population)
@@ -715,26 +921,26 @@ class r0927848:
 
             # Selection
             parents, objectives = self.selection(
-                k, population, scores, n_selected=2 * c
+                k, population, scores, n_selected=2 * n_children
             )
 
             # Recombination and mutation
             children = self.recombination(
-                parents, objectives, c, alpha=alpha, beta=beta
+                parents, objectives, n_children, alpha=alpha, beta=beta
             )
             children = self.mutation(children, mp, m_max)
 
-            # Local Search Optimization (Relocate)
-            children = apply_relocate_lso(
+            children = apply_or_opt_lso(
                 children,
                 D,
+                predecessors,
+                successors,
                 probability=lso_probability,
-                max_improvements=5,
-                max_attempts=30,
+                max_passes=5,
             )
 
             mutants = self.mutation(
-                population.copy(), 1.0, m_max
+                population.copy(), 1, m_max
             )  # mutated copies of parents
             # =====================================
             # Elimination
@@ -773,10 +979,8 @@ class r0927848:
                 self.stop_reason = "Time limit reached"
                 break
 
-            # =====================================
-            # Convergence check
-            # =====================================
-            if not restart:
+            # Convergence check => no more convergence as time limited
+            if not restart and convergence:
 
                 current_best = np.max(scores)
 
@@ -794,7 +998,7 @@ class r0927848:
                     self.stop_reason = "Convergence reached"
                     break
 
-            # Return best solution
+            generation += 1
 
         # After the loop, return the best solution found
 
