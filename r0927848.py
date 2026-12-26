@@ -5,6 +5,7 @@ from numba import jit, njit, prange, set_num_threads
 import Reporter
 
 
+# Previously generated with Microsoft Copilot during the group-phase of the project.
 @jit(nopython=True)
 def candidate_distance(candidate, D):
     """
@@ -34,6 +35,7 @@ def candidate_distance(candidate, D):
     return -total
 
 
+# Previously generated with Microsoft Copilot during the group-phase of the project.
 @jit(nopython=True)
 def population_distance(population, D):
     """
@@ -59,7 +61,7 @@ def population_distance(population, D):
     return scores
 
 
-# Candidate-list construction generated with Microsoft Copilot.
+# Candidate-list construction generated with Microsoft Copilot.The code was then refactored.
 def build_candidate_lists(D, k=10):
     """
     Build nearest predecessor and successor lists.
@@ -79,9 +81,8 @@ def build_candidate_lists(D, k=10):
     predecessors = np.full((n, k), -1, dtype=np.int64)
     successors = np.full((n, k), -1, dtype=np.int64)
     for city in range(n):
-        # =====================================
+
         # Nearest predecessors of city
-        # =====================================
         pred_distances = D[:, city].copy()
         pred_distances[~np.isfinite(pred_distances)] = np.inf
         pred_distances[city] = np.inf
@@ -89,9 +90,8 @@ def build_candidate_lists(D, k=10):
         nearest_pred = nearest_pred[np.argsort(pred_distances[nearest_pred])]
         nearest_pred = nearest_pred[np.isfinite(pred_distances[nearest_pred])]
         predecessors[city, : len(nearest_pred)] = nearest_pred
-        # =====================================
+
         # Nearest successors of city
-        # =====================================
         succ_distances = D[city, :].copy()
         succ_distances[~np.isfinite(succ_distances)] = np.inf
         succ_distances[city] = np.inf
@@ -102,7 +102,7 @@ def build_candidate_lists(D, k=10):
     return predecessors, successors
 
 
-# Parallel-ready Or-opt generated with Microsoft Copilot.
+# Parallel Or-opt generated with Microsoft Copilot. The code was then refactored and optimized for performance and parallel execution.
 @njit
 def or_opt_lso(tour, D, predecessors, successors, max_passes=5):
     """
@@ -124,31 +124,40 @@ def or_opt_lso(tour, D, predecessors, successors, max_passes=5):
     checked = np.zeros(n + 1, dtype=np.int32)
     stamp = 0
     for _ in range(max_passes):
+
         improved = False
         for length in range(1, min(3, n - 1) + 1):
+
             for start in range(n - length + 1):
+
                 end = start + length - 1
                 A = 0 if start == 0 else tour[start - 1]
                 B = tour[start]
                 C = tour[end]
                 E = 0 if end == n - 1 else tour[end + 1]
+
                 # Fixed edges for this segment
                 old1 = D[A, B]
                 old2 = D[C, E]
                 new1 = D[A, E]
+
                 # Store segment without array allocation
                 s1 = tour[start]
                 s2 = tour[start + 1] if length >= 2 else -1
                 s3 = tour[start + 2] if length == 3 else -1
+
                 # Track insertion positions already checked
                 stamp += 1
-                # Check predecessor and successor candidates
+                # Check predecessor and successor candidates; correction suggested by Copilot
                 segment_improved = False
+
                 for candidate_type in range(2):
+
                     if candidate_type == 0:
                         candidate_count = predecessors.shape[1]
                     else:
                         candidate_count = successors.shape[1]
+
                     for candidate_idx in range(candidate_count):
                         if candidate_type == 0:
                             # Insert after F
@@ -162,30 +171,35 @@ def or_opt_lso(tour, D, predecessors, successors, max_passes=5):
                             if G == -1:
                                 continue
                             insert_after = n - 1 if G == 0 else positions[G] - 1
+
                         # Ignore invalid insertion positions
                         if insert_after < -1 or insert_after >= n:
                             continue
+
                         # Avoid duplicate insertion positions
                         checked_idx = insert_after + 1
+
                         if checked[checked_idx] == stamp:
                             continue
                         checked[checked_idx] = stamp
+
                         # Cannot insert within or adjacent to segment
                         if start - 1 <= insert_after <= end:
                             continue
+
                         F = 0 if insert_after == -1 else tour[insert_after]
                         G = 0 if insert_after == n - 1 else tour[insert_after + 1]
                         old3 = D[F, G]
                         new2 = D[F, B]
                         new3 = D[C, G]
+
                         # Finite-penalty edge delta
                         old_cost = old1 + old2 + old3
                         new_cost = new1 + new2 + new3
                         if new_cost >= old_cost - 1e-12:
                             continue
-                        # =====================================
+
                         # Apply relocation
-                        # =====================================
                         if insert_after < start:
                             for i in range(start - 1, insert_after, -1):
                                 tour[i + length] = tour[i]
@@ -194,22 +208,28 @@ def or_opt_lso(tour, D, predecessors, successors, max_passes=5):
                             for i in range(end + 1, insert_after + 1):
                                 tour[i - length] = tour[i]
                             new_start = insert_after - length + 1
+
                         # Restore segment
                         tour[new_start] = s1
                         if length >= 2:
                             tour[new_start + 1] = s2
                         if length == 3:
                             tour[new_start + 2] = s3
+
                         # Update affected city positions
                         lo = min(start, new_start)
                         hi = max(end, new_start + length - 1)
                         for i in range(lo, hi + 1):
                             positions[tour[i]] = i
-                        improved = True
+
+                        improved = True  # improvement found; exit the candidate loop
                         segment_improved = True
+
                         # Stop checking candidates for this segment
                         break
-                    if segment_improved:
+                    if (
+                        segment_improved
+                    ):  # avoid segments to be checked again while already moved
                         break
         if not improved:
             break
@@ -247,9 +267,9 @@ class DistanceMatrix:
     Distance matrix object.
     """
 
-    # Finite distance penalty generated with Microsoft Copilot.
-    def __init__(self, csv_path):
-        self.original_D = np.loadtxt(csv_path, delimiter=",")
+    # Finite distance penalty generated with Microsoft Copilot. The code was then refactored.
+    def __init__(self, distance_matrix):
+        self.original_D = np.asarray(distance_matrix, dtype=np.float64)
 
         n = self.original_D.shape[0]
 
@@ -272,7 +292,7 @@ class DistanceMatrix:
         self.D = self.original_D.copy()
         self.D[~np.isfinite(self.D)] = self.penalty
 
-    # Mixed greedy/random initialization generated with Microsoft Copilot.
+    # Mixed greedy and random initialization generated with Microsoft Copilot.
     def init_population(
         self,
         p,
@@ -383,34 +403,6 @@ class r0927848:
         # Own generator for diversity measurement (reseeded in optimize)
         self.diversity_rng = np.random.default_rng(0)
 
-    def objective_function(self, candidates, D):
-        """
-        Evaluate candidate(s).
-
-        Parameters
-        ----------
-        candidates : ndarray
-            Either a single candidate or multiple candidates.
-        D : ndarray
-            Distance matrix.
-
-        Returns
-        -------
-        float
-            Negative distance for a single candidate.
-
-        OR
-
-        tuple
-            (best_index, best_objective)
-        """
-        if candidates.ndim == 1:
-            return candidate_distance(candidates, D)
-
-        scores = population_distance(candidates, D)
-        best_idx = np.argmax(scores)
-        return best_idx, scores[best_idx]
-
     # Population diversity measurement generated with Microsoft Copilot.
     def population_diversity(self, population, n_pairs=200):
         p, n = population.shape
@@ -446,7 +438,7 @@ class r0927848:
         winners = idx[np.arange(n_selected), np.argmax(scores[idx], axis=1)]
         return population[winners].copy(), scores[winners]
 
-    def recombination(self, parents, objectives, c, alpha, beta):
+    def recombination(self, parents, c, alpha, beta):
         """
         Order crossover (OX).
 
@@ -502,7 +494,7 @@ class r0927848:
 
         return np.asarray(children, dtype=np.int64)
 
-    def mutation(self, population, mp, m_max):
+    def mutation(self, population, mp):
         """
         Inversion mutation.
 
@@ -584,170 +576,23 @@ class r0927848:
 
         return population[keep], scores[keep]
 
-    # Diversity-based restart generated with Microsoft Copilot.
-    def restart_population(
-        self,
-        population,
-        D,
-        keep_ratio=0.1,
-        mutation_passes=5,
-        m_max=10,
-    ):
-        """
-        Restart population while preserving the best unique tours.
-
-        Parameters
-        ----------
-        population : ndarray
-            Current population.
-        D : ndarray
-            Distance matrix.
-        keep_ratio : float
-            Fraction of population preserved as unique elites.
-        mutation_passes : int
-            Number of mutation passes applied to new individuals.
-        m_max : int
-            Maximum mutation segment length.
-
-        Returns
-        -------
-        tuple
-            (new_population, new_scores)
-        """
-        p, n = population.shape
-
-        if not 0.0 < keep_ratio <= 1.0:
-            raise ValueError("keep_ratio must be between 0 and 1")
-
-        if mutation_passes < 1:
-            raise ValueError("mutation_passes must be at least 1")
-
-        # Evaluate and sort population by quality
-        scores = population_distance(population, D)
-        order = np.argsort(scores)[::-1]
-
-        # Keep the best unique individuals
-        keep_count = max(1, int(p * keep_ratio))
-
-        unique_elites = []
-        seen = set()
-
-        for idx in order:
-            tour = population[idx]
-            key = tuple(tour)
-
-            if key not in seen:
-                seen.add(key)
-                unique_elites.append(tour.copy())
-
-            if len(unique_elites) >= keep_count:
-                break
-
-        elites = np.asarray(unique_elites, dtype=np.int64)
-
-        # Generate the remaining population from elite copies
-        new_population = np.empty_like(population)
-
-        elite_count = len(elites)
-        new_population[:elite_count] = elites
-
-        remaining = p - elite_count
-
-        if remaining > 0:
-
-            # Sample elite parents with replacement
-            parent_indices = np.random.randint(0, elite_count, size=remaining)
-            new_population[elite_count:] = elites[parent_indices]
-
-            # Apply several mutation passes to the copies
-            for _ in range(mutation_passes):
-                new_population[elite_count:] = self.mutation(
-                    new_population[elite_count:],
-                    mp=1.0,
-                    m_max=m_max,
-                )
-
-        new_scores = population_distance(new_population, D)
-
-        return new_population, new_scores
-
-    # Tour feasibility check generated with Microsoft Copilot.
-    def check_feasibility(self, tour):
-        """
-        Check whether a tour contains forbidden edges.
-
-        Accepts a chromosome without city 0 or a full tour
-        beginning with city 0.
-
-        Returns
-        -------
-        tuple
-            (is_feasible, forbidden_edges)
-        """
-        D = self.distance_matrix.original_D
-
-        if tour[0] == 0:
-            route = tour
-        else:
-            route = np.concatenate(([0], tour))
-
-        full_route = np.concatenate((route, [0]))
-
-        forbidden_edges = 0
-
-        for i in range(len(full_route) - 1):
-            if not np.isfinite(D[full_route[i], full_route[i + 1]]):
-                forbidden_edges += 1
-
-        return forbidden_edges == 0, forbidden_edges
-
-    # Convergence check generated with Microsoft Copilot.
-    def convergence_check(
-        self, current_best, previous_best, stable_iterations, tol, patience
-    ):
-        if previous_best is None:
-            return False, 0
-
-        relative_improvement = (current_best - previous_best) / max(
-            abs(previous_best), 1e-12
-        )
-
-        if relative_improvement <= tol:
-            stable_iterations += 1
-        else:
-            stable_iterations = 0
-
-        return stable_iterations >= patience, stable_iterations
-
     def optimize(
         self,
         csv_path,
-        p=1000,
+        p=600,
         k=5,
         c=0.25,
         mp=0.1,
-        max_seg_length=1,
-        tol=1e-5,
-        patience=200,
-        max_iter=5000,
         alpha=None,
         beta=None,
         init_print=False,
         test_mode=False,
         log_interval=100,
         greedy_ratio=0.1,
-        lso_probability=1,
-        # New elimination parameters
-        elimination_method="best",
+        lso_probability=0.2,
+        elimination_method="round_robin",
         q=10,
-        # New restart parameters
-        restart=False,
-        restart_interval=100,
-        restart_threshold=0.1,
-        restart_keep_ratio=0.1,
-        restart_mutation_passes=5,
-        convergence=False,
-        candidate_k=10,
+        candidate_k=20,
     ):
         """
         Main optimization loop.
@@ -760,25 +605,33 @@ class r0927848:
             Population size.
         k : int
             Tournament size.
-        c : int
-            Number of children.
+        c : float
+            Number of children as a fraction of p.
         mp : float
-            Mutation ratio.
-        ep : float
-            Included for compatibility with assignment.
-        tol : float
-            Relative improvement tolerance.
-        patience : int
-            Consecutive generations below tolerance before stopping.
-        max_iter : int
-            Maximum number of generations.
+            Mutation probability.
+        alpha, beta : float or None
+            OX segment length bounds as fractions of the chromosome.
+        greedy_ratio : float
+            Greedy initial tours as a fraction of the number of cities.
+        lso_probability : float
+            Probability that a child gets Or-opt.
+        elimination_method : str
+            "best" or "round_robin".
+        q : int
+            Round-robin opponents.
+        candidate_k : int
+            Or-opt candidate list size.
 
         Returns
         -------
         tuple
             (best_route, best_distance)
         """
-        self.distance_matrix = DistanceMatrix(csv_path)
+        file = open(csv_path)
+        distanceMatrix = np.loadtxt(file, delimiter=",")
+        file.close()
+
+        self.distance_matrix = DistanceMatrix(distanceMatrix)
         D = self.distance_matrix.D
         # Build candidate lists once per optimization run
         predecessors, successors = build_candidate_lists(
@@ -796,11 +649,7 @@ class r0927848:
             print(f"Tournament (k):   {k}")
             print(f"Children (c):     {c}")
             print(f"Mutation (mp):    {mp}")
-            print(f"Max seg length:   {max_seg_length}")
             print(f"OX alpha / beta:  {alpha} / {beta}")
-            print(f"Tolerance:        {tol}")
-            print(f"Patience:         {patience}")
-            print(f"Max iterations:   {max_iter}")
             print(
                 f"Greedy initialization: {greedy_ratio * 100:.1f}% of cities "
                 f"({min(p, int(D.shape[0] * greedy_ratio))} tours)"
@@ -810,13 +659,6 @@ class r0927848:
             print(f"Or-opt probability: {lso_probability}")
             print(f"Or-opt candidate list size: {candidate_k}")
             print("Or-opt threads: 2")
-            print(f"Restart enabled: {restart}")
-
-            if restart:
-                print(f"Restart interval: {restart_interval}")
-                print(f"Restart threshold: {restart_threshold}")
-                print(f"Restart keep ratio: {restart_keep_ratio}")
-                print(f"Restart mutation passes: {restart_mutation_passes}")
             print(f"Infinite edge penalty: {self.distance_matrix.penalty:.2f}")
             print(
                 f"Forbidden edges: "
@@ -825,7 +667,7 @@ class r0927848:
             print("===========================")
 
         # Seed the diversity generator from numpy's global state, so runs with
-        # the same np.random.seed measure diversity (and restart) identically
+        # the same np.random.seed measure diversity identically
         self.diversity_rng = np.random.default_rng(np.random.randint(0, 2**31 - 1))
 
         population = self.distance_matrix.init_population(
@@ -835,8 +677,6 @@ class r0927848:
             successors=successors,
         )
         scores = population_distance(population, D)
-        stable_iterations = 0
-        previous_best = None
 
         # Best tour ever found (independent of what elimination keeps)
         best_ever_solution = None
@@ -844,20 +684,9 @@ class r0927848:
 
         # Test mode logging generated with Microsoft Copilot.
         self.test_history = []
-        self.stop_reason = None
-
-        # Restart tracking generated with Microsoft Copilot.
-        self.restart_count = 0
 
         if elimination_method not in ("best", "round_robin"):
             raise ValueError("Invalid elimination method")
-
-        if restart:
-            if restart_interval < 1:
-                raise ValueError("restart_interval must be at least 1")
-
-            if not 0.0 <= restart_threshold <= 1.0:
-                raise ValueError("restart_threshold must be between 0 and 1")
 
         if test_mode and log_interval < 1:
             raise ValueError("log_interval must be at least 1")
@@ -885,51 +714,23 @@ class r0927848:
                 f"Edges: {edge_diversity:.4f}"
             )
 
-        m_max = max(2, int(max_seg_length * population.shape[1]))
-
         generation = 0
-        # Iteration to be sure it does not run forever.
         while True:
 
             # Test mode: log population statistics at fixed intervals
             if test_mode and generation % log_interval == 0:
                 log_population(generation)
 
-            # Diversity-based restart
-            if restart and generation > 0 and generation % restart_interval == 0:
-
-                uniqueness, edge_diversity = self.population_diversity(population)
-
-                if edge_diversity < restart_threshold:
-
-                    population, scores = self.restart_population(
-                        population,
-                        D,
-                        keep_ratio=restart_keep_ratio,
-                        mutation_passes=restart_mutation_passes,
-                        m_max=m_max,
-                    )
-
-                    self.restart_count += 1
-
-                    if test_mode:
-                        print(
-                            f"\n[RESTART {self.restart_count}] "
-                            f"Generation {generation} | "
-                            f"Edge diversity: {edge_diversity:.4f}"
-                        )
-
             # Selection
-            parents, objectives = self.selection(
+            parents, _ = self.selection(
                 k, population, scores, n_selected=2 * n_children
             )
 
             # Recombination and mutation
-            children = self.recombination(
-                parents, objectives, n_children, alpha=alpha, beta=beta
-            )
-            children = self.mutation(children, mp, m_max)
+            children = self.recombination(parents, n_children, alpha=alpha, beta=beta)
+            children = self.mutation(children, mp)
 
+            # Apply local search or optimization to the children
             children = apply_or_opt_lso(
                 children,
                 D,
@@ -939,9 +740,17 @@ class r0927848:
                 max_passes=5,
             )
 
-            mutants = self.mutation(
-                population.copy(), 1, m_max
-            )  # mutated copies of parents
+            mutants = self.mutation(population.copy(), 1)  # mutated copies of parents
+
+            mutants = apply_or_opt_lso(
+                mutants,
+                D,
+                predecessors,
+                successors,
+                probability=lso_probability,
+                max_passes=5,
+            )
+
             # =====================================
             # Elimination
             # =====================================
@@ -976,35 +785,9 @@ class r0927848:
                 best_ever_solution = bestSolution.copy()
             timeLeft = self.reporter.report(meanObjective, bestObjective, bestSolution)
             if timeLeft < 0:
-                self.stop_reason = "Time limit reached"
                 break
 
-            # Convergence check => no more convergence as time limited
-            if not restart and convergence:
-
-                current_best = np.max(scores)
-
-                converged, stable_iterations = self.convergence_check(
-                    current_best,
-                    previous_best,
-                    stable_iterations,
-                    tol,
-                    patience,
-                )
-
-                previous_best = current_best
-
-                if converged:
-                    self.stop_reason = "Convergence reached"
-                    break
-
             generation += 1
-
-        # After the loop, return the best solution found
-
-        # Maximum iteration stopping condition
-        if self.stop_reason is None:
-            self.stop_reason = "max_iter"
 
         # Record final population if it was not already logged
         if test_mode:
@@ -1016,8 +799,14 @@ class r0927848:
             ):
                 log_population(final_generation)
 
-            print(f"\nStopped: {self.stop_reason}")
-            print(f"Total generations: {final_generation}")
-            print(f"Total restarts: {self.restart_count}")
+            print(f"\nTotal generations: {final_generation}")
 
         return best_ever_solution, best_ever_objective
+
+
+__build_hash__ = "447be2744c11fd5d50e5995e5c1801e89fee68b5f22965aecff55f0978405c24"
+if __name__ == "__main__":
+    filename = "./tour50.csv"
+    a = r0927848()
+    sol, obj = a.optimize(filename, test_mode=True, log_interval=10)
+    print("Best Objective:" + str(obj))
